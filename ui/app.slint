@@ -618,13 +618,6 @@ export component MainWindow inherits Window {
         triggered => { Backend.notice = ""; }
     }
 
-    // Mientras se graba un atajo se leen todas las teclas: nunca por mucho tiempo.
-    Timer {
-        interval: 10s;
-        running: Backend.capturing != "";
-        triggered => { Backend.cancel-capture(); }
-    }
-
     if root.about-open: About {
         width: root.width;
         height: root.height;

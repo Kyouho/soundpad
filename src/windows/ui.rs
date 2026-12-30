@@ -11,12 +11,16 @@ use std::{
 
 use slint::{
     ComponentHandle, ModelRc, SharedString, VecModel, Weak,
-    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{event::WindowEvent, keyboard::ModifiersState},
+    },
 };
 use soundpad_core::{library::Library, sound};
 
 use super::{
     app::{App, Event, Screen, Target, View},
+    keys::{self, Capture},
     system,
 };
 
@@ -61,7 +65,7 @@ pub fn run() -> Result<(), String> {
 
     let (events, incoming) = channel();
     connect_callbacks(&window, &events);
-    accept_drops(&window, &events);
+    handle_window_events(&window, &events);
 
     let app = App::new(library, WindowScreen(window.as_weak()), events.clone());
     let worker = thread::spawn(move || app.run(incoming));
@@ -204,9 +208,12 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     });
 }
 
-fn accept_drops(window: &MainWindow, events: &Sender<Event>) {
+/// Archivos arrastrados y teclas para un atajo nuevo.
+fn handle_window_events(window: &MainWindow, events: &Sender<Event>) {
     let events = events.clone();
     let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let weak = window.as_weak();
+    let mut modifiers = ModifiersState::empty();
     window.window().on_winit_window_event(move |_, event| {
         match event {
             WindowEvent::DroppedFile(path) => {
@@ -219,7 +226,20 @@ fn accept_drops(window: &MainWindow, events: &Sender<Event>) {
                     });
                 }
             }
-            // Las teclas solo se leen con el soundpad en primer plano.
+            WindowEvent::ModifiersChanged(changed) => modifiers = changed.state(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let capturing = weak
+                    .upgrade()
+                    .is_some_and(|w| !w.global::<Backend>().get_capturing().is_empty());
+                if capturing {
+                    let _ = match keys::read(event, modifiers) {
+                        Some(Capture::Hotkey(hotkey)) => events.send(Event::Captured(hotkey)),
+                        Some(Capture::Cancel) => events.send(Event::CancelCapture),
+                        None => Ok(()),
+                    };
+                    return EventResult::PreventDefault;
+                }
+            }
             WindowEvent::Focused(false) => {
                 let _ = events.send(Event::CancelCapture);
             }

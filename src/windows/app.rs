@@ -14,7 +14,7 @@ use soundpad_core::{
 
 use super::{
     engine::{self, Engine, StartError},
-    hotkeys::{Hotkeys, KeyEvent},
+    hotkeys::Hotkeys,
 };
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -37,7 +37,10 @@ pub enum Event {
     StartCapture(Target),
     CancelCapture,
     ClearHotkey(Target),
-    Key(KeyEvent),
+    /// Combinación pulsada mientras se asigna un atajo.
+    Captured(Hotkey),
+    /// Posición del atajo global pulsado.
+    Pressed(usize),
     /// Se desconectó el micrófono o el cable.
     DeviceLost,
     /// Cambió la salida por la que se oyen los sonidos.
@@ -98,8 +101,8 @@ impl<S: Screen> App<S> {
         Self {
             library,
             screen,
-            hotkeys: Hotkeys::new(move |event| {
-                let _ = keys.send(Event::Key(event));
+            hotkeys: Hotkeys::new(move |id| {
+                let _ = keys.send(Event::Pressed(id));
             }),
             registered: Vec::new(),
             capturing: None,
@@ -190,7 +193,8 @@ impl<S: Screen> App<S> {
             }
             Event::StartCapture(target) => {
                 self.capturing = Some(target);
-                self.hotkeys.capture();
+                // Si no, los atajos actuales no llegarían a la ventana.
+                self.hotkeys.set(Vec::new());
                 self.show();
             }
             Event::CancelCapture => self.end_capture(),
@@ -199,26 +203,22 @@ impl<S: Screen> App<S> {
                 self.end_capture();
                 result?;
             }
-            Event::Key(KeyEvent::Pressed(id)) => match self.registered.get(id).cloned() {
+            Event::Pressed(id) => match self.registered.get(id).cloned() {
                 Some((Target::Sound(sound), _)) => self.play(&sound)?,
                 Some((Target::Stop, _)) => self.stop(),
                 None => {}
             },
-            Event::Key(KeyEvent::Captured(hotkey)) => {
+            Event::Captured(hotkey) => {
                 // Una tecla puede llegar justo después de cancelar.
-                if let Some(target) = self.capturing.clone() {
-                    let result = match hotkey {
-                        Some(hotkey) => hotkey
-                            .checked()
-                            .and_then(|hotkey| self.assign(&target, Some(hotkey))),
-                        None => Ok(()),
-                    };
-                    self.end_capture();
-                    result?;
-                    let rejected = self.registered.iter().any(|(t, no)| *t == target && *no);
-                    if hotkey.is_some() && rejected {
-                        return Err("ese atajo ya lo usa otro programa. Prueba con otro".into());
-                    }
+                let Some(target) = self.capturing.clone() else {
+                    return Ok(());
+                };
+                // Si no sirve, avisa y sigue esperando otra combinación.
+                let hotkey = hotkey.checked()?;
+                self.assign(&target, Some(hotkey))?;
+                self.end_capture();
+                if self.registered.contains(&(target, true)) {
+                    return Err("ese atajo ya lo usa otro programa. Prueba con otro".into());
                 }
             }
             Event::DeviceLost => {
@@ -242,6 +242,11 @@ impl<S: Screen> App<S> {
     fn connect(&mut self) {
         match Engine::start(&self.library.settings, self.events.clone()) {
             Ok(engine) => {
+                // Lo recuerda por si luego CABLE Output pasa a ser el predeterminado.
+                if self.library.settings.mic.is_none() {
+                    self.library.settings.mic = Some(engine.mic_name.clone());
+                    self.unsaved = true;
+                }
                 self.engine = Some(engine);
                 self.problem = None;
             }
