@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Registro,
     # Quita antes el filtro instalado.
     [switch]$Reemplazar,
+    # No toca la lista de filtros del fabricante.
+    [switch]$SoloFlujo,
     # Servicios detenidos que hay que volver a iniciar al terminar.
     [string[]]$Servicios = @()
 )
@@ -116,7 +118,7 @@ try {
         $clave.Close()
     }
     $variantes = @()
-    if ($fabricante.Count) {
+    if ($fabricante.Count -and -not $SoloFlujo) {
         $variantes += , @('después del fabricante', [string[]]($fabricante + $ClsidModo))
         $variantes += , @('antes del fabricante', [string[]](@($ClsidModo) + $fabricante))
     }
@@ -141,7 +143,8 @@ try {
     # Sin el archivo, el filtro no escribe nada.
     Remove-Item -LiteralPath $Diagnostico -Force
     foreach ($nombre in $Servicios) {
-        Start-Service $nombre
+        # No es parte del filtro: si falla, solo se avisa.
+        try { Start-Service $nombre } catch { Write-Host "No pude iniciar $nombre`: $($_.Exception.Message)" }
         Write-Host "$nombre`: $((Get-Service $nombre).Status)"
     }
 } catch {
