@@ -101,6 +101,7 @@ impl Screen for WindowScreen {
             backend.set_missing_cable(view.missing_cable);
             backend.set_monitor_problem(view.monitor_problem.into());
             backend.set_mic(view.mic.into());
+            backend.set_filter(view.filter);
             backend.set_stop_hotkey(view.stop_hotkey.into());
             backend.set_stop_hotkey_rejected(view.stop_hotkey_rejected);
             backend.set_capturing(match view.capturing {

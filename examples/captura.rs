@@ -67,6 +67,7 @@ fn main() {
     } else {
         backend.set_mic("Micrófono (2- Realtek(R) Audio)".into());
     }
+    backend.set_filter(state == "filtro");
     backend.set_volume(80.0);
     backend.set_mic_volume(150.0);
     backend.set_monitor_volume(50.0);

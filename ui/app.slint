@@ -27,6 +27,7 @@ export global Backend {
 
     in property <[string]> mics;
     in property <string> mic;
+    in property <bool> filter;
     in-out property <float> volume;
     in-out property <float> mic-volume;
     in-out property <float> monitor-volume;
@@ -231,7 +232,8 @@ component Sidebar inherits Rectangle {
         VerticalLayout {
             spacing: 8px;
             Caption { text: "MICRÓFONO"; }
-            MicPicker { }
+            if !Backend.filter: MicPicker { }
+            if Backend.filter: Label { text: "Integrado en tu micrófono"; }
         }
 
         VerticalLayout {

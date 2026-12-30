@@ -153,6 +153,11 @@ impl Mixer {
         (mixer, handle)
     }
 
+    /// No suena nada ni hay órdenes pendientes.
+    pub fn is_idle(&self) -> bool {
+        self.voices.is_empty() && self.commands.is_empty()
+    }
+
     /// Llena un búfer intercalado con la mezcla.
     pub fn render(&mut self, out: &mut [f32]) {
         while let Ok(command) = self.commands.pop() {

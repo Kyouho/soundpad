@@ -63,6 +63,8 @@ pub struct View {
     pub missing_cable: bool,
     pub monitor_problem: String,
     pub mic: String,
+    /// Los sonidos salen por el propio micrófono, sin elegir nada.
+    pub filter: bool,
     pub stop_hotkey: String,
     pub stop_hotkey_rejected: bool,
     pub capturing: Option<Target>,
@@ -244,8 +246,8 @@ impl<S: Screen> App<S> {
             Ok(engine) => {
                 // Lo recuerda por si luego CABLE Output pasa a ser el predeterminado.
                 if self.library.settings.mic.is_none() {
-                    self.library.settings.mic = Some(engine.mic_name.clone());
-                    self.unsaved = true;
+                    self.library.settings.mic = engine.mic_name.clone();
+                    self.unsaved |= engine.mic_name.is_some();
                 }
                 self.engine = Some(engine);
                 self.problem = None;
@@ -384,7 +386,8 @@ impl<S: Screen> App<S> {
                 .and_then(|e| e.monitor_error.as_deref())
                 .map(sentence)
                 .unwrap_or_default(),
-            mic: engine.map(|e| e.mic_name.clone()).unwrap_or_default(),
+            mic: engine.and_then(|e| e.mic_name.clone()).unwrap_or_default(),
+            filter: engine.is_some_and(|e| e.mic_name.is_none()),
             stop_hotkey: text(settings.stop_hotkey),
             stop_hotkey_rejected: rejected(Target::Stop),
             capturing: self.capturing.clone(),

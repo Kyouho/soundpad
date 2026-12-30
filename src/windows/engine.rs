@@ -13,7 +13,10 @@ use soundpad_core::{
     sound::Sound,
 };
 
-use super::app::Event;
+use super::{
+    app::Event,
+    feeder::{self, Feeder},
+};
 
 struct Output {
     handle: MixerHandle,
@@ -31,19 +34,48 @@ impl From<String> for StartError {
     }
 }
 
-/// Micrófono + sonidos hacia el cable y, si se quiere, sonidos hacia los auriculares.
+/// Por dónde llegan los sonidos a los demás programas.
+enum Route {
+    /// El soundpad mezcla la voz y los sonidos, y los envía a VB-CABLE.
+    Cable { output: Output, _mic: Stream },
+    /// Windows suma los sonidos dentro del propio micrófono.
+    Filter(Feeder),
+}
+
+/// Sonidos (y la voz, si hace falta) hacia los demás programas y, si se quiere, sonidos hacia los auriculares.
 pub struct Engine {
-    pub mic_name: String,
+    /// Micrófono que se mezcla; ninguno si lo hace el filtro.
+    pub mic_name: Option<String>,
     /// Por qué no se oyen los sonidos en los auriculares, si se pidió.
     pub monitor_error: Option<String>,
-    cable: Output,
+    route: Route,
     monitor: Option<Output>,
     events: Sender<Event>,
-    _mic: Stream,
 }
 
 impl Engine {
     pub fn start(settings: &Settings, events: Sender<Event>) -> Result<Self, StartError> {
+        let (mic_name, route) = if feeder::installed() {
+            (None, Route::Filter(Feeder::start(settings)?))
+        } else {
+            let (name, route) = Self::open_cable(settings, &events)?;
+            (Some(name), route)
+        };
+        let mut engine = Self {
+            mic_name,
+            monitor_error: None,
+            route,
+            monitor: None,
+            events,
+        };
+        engine.refresh_monitor(settings);
+        Ok(engine)
+    }
+
+    fn open_cable(
+        settings: &Settings,
+        events: &Sender<Event>,
+    ) -> Result<(String, Route), StartError> {
         let host = cpal::default_host();
         let mut outputs = named(host.output_devices());
         let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
@@ -90,38 +122,45 @@ impl Engine {
 
         cable.handle.set_mic_volume(settings.mic_volume);
 
-        let mut engine = Self {
-            mic_name,
-            monitor_error: None,
-            cable,
-            monitor: None,
-            events,
+        let route = Route::Cable {
+            output: cable,
             _mic: mic_stream,
         };
-        engine.refresh_monitor(settings);
-        Ok(engine)
+        Ok((mic_name, route))
     }
 
     pub fn play(&mut self, sound: Sound, gain: f32) {
         if let Some(monitor) = &mut self.monitor {
             monitor.handle.play(sound.clone(), gain);
         }
-        self.cable.handle.play(sound, gain);
+        match &mut self.route {
+            Route::Cable { output, .. } => output.handle.play(sound, gain),
+            Route::Filter(feeder) => feeder.play(sound, gain),
+        }
     }
 
     pub fn stop_all(&mut self) {
-        self.cable.handle.stop_all();
+        match &mut self.route {
+            Route::Cable { output, .. } => output.handle.stop_all(),
+            Route::Filter(feeder) => feeder.stop_all(),
+        }
         if let Some(monitor) = &mut self.monitor {
             monitor.handle.stop_all();
         }
     }
 
     pub fn set_volume(&self, percent: u8) {
-        self.cable.handle.set_volume(percent.into());
+        match &self.route {
+            Route::Cable { output, .. } => output.handle.set_volume(percent.into()),
+            Route::Filter(feeder) => feeder.set_volume(percent.into()),
+        }
     }
 
     pub fn set_mic_volume(&self, percent: u16) {
-        self.cable.handle.set_mic_volume(percent);
+        match &self.route {
+            Route::Cable { output, .. } => output.handle.set_mic_volume(percent),
+            Route::Filter(feeder) => feeder.set_voice_volume(percent),
+        }
     }
 
     pub fn set_monitor_volume(&self, percent: u8) {
