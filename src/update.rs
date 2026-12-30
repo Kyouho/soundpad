@@ -1,0 +1,305 @@
+//! Actualización automática: buscar, bajar, comprobar la firma e instalar.
+//!
+//! Se baja con la app abierta y solo se instala al cerrarla, al abrirla o cuando
+//! la persona lo pide. Windows no deja escribir un programa abierto: instala el
+//! programa nuevo, ejecutado desde la carpeta de datos con [`INSTALL_ARG`].
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+use minisign_verify::{PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+use ureq::Agent;
+
+/// Primer argumento del programa nuevo cuando debe instalarse.
+pub const INSTALL_ARG: &str = "--instalar";
+/// Abrir sin intentar instalar, para no repetir sin fin una instalación fallida.
+pub const SKIP_ARG: &str = "--sin-instalar";
+
+const READY: &str = "lista.json";
+const PARTIAL: &str = "descarga.tmp";
+const BACKUP: &str = "anterior.exe";
+const MAX_MANIFEST: u64 = 64 * 1024;
+const MAX_PROGRAM: u64 = 200 * 1024 * 1024;
+/// Sin recibir nada durante este tiempo, se corta.
+const STALLED: Duration = Duration::from_secs(20);
+
+/// De dónde vienen las versiones y con qué llave se comprueban. Se fijan al
+/// compilar; sin ellas la app no busca actualizaciones.
+#[derive(Clone)]
+pub struct Source {
+    pub url: String,
+    pub key: String,
+    pub every: Duration,
+}
+
+impl Source {
+    pub fn built_in() -> Option<Self> {
+        let seconds = option_env!("SOUNDPAD_CADA_SEGUNDOS").and_then(|s| s.parse().ok());
+        Some(Self {
+            url: option_env!("SOUNDPAD_VERSIONES")?.into(),
+            key: option_env!("SOUNDPAD_LLAVE")?.into(),
+            every: Duration::from_secs(seconds.unwrap_or(15 * 60)),
+        })
+    }
+}
+
+/// Compara números: 0.10.0 es mayor que 0.9.0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version([u32; 3]);
+
+impl Version {
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.').map(|part| {
+            let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            digits.then(|| part.parse().ok()).flatten()
+        });
+        let version = [parts.next()??, parts.next()??, parts.next()??];
+        parts.next().is_none().then_some(Self(version))
+    }
+
+    pub fn current() -> Self {
+        Self::parse(env!("CARGO_PKG_VERSION")).expect("la versión tiene tres números")
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [major, minor, patch] = self.0;
+        write!(f, "{major}.{minor}.{patch}")
+    }
+}
+
+/// El archivo que anuncia la última versión.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub version: String,
+    pub url: String,
+    /// Contenido del `.minisig`.
+    pub signature: String,
+}
+
+/// Lo que debe decir el comentario firmado, para que nadie anuncie un programa
+/// viejo con un número nuevo.
+pub fn signed_comment(version: Version) -> String {
+    format!("soundpad {version}")
+}
+
+fn verify(program: &[u8], manifest: &Manifest, key: &str) -> Result<Version, String> {
+    let version = Version::parse(&manifest.version).ok_or("versión mal escrita")?;
+    let key = PublicKey::from_base64(key).map_err(|e| format!("llave pública: {e}"))?;
+    let signature = Signature::decode(&manifest.signature).map_err(|e| format!("firma: {e}"))?;
+    key.verify(program, &signature, false)
+        .map_err(|e| format!("firma: {e}"))?;
+    if signature.trusted_comment() != signed_comment(version) {
+        return Err("la firma es de otra versión".into());
+    }
+    Ok(version)
+}
+
+/// Una versión comprobada y lista para instalar.
+pub struct Ready {
+    pub version: Version,
+    pub program: PathBuf,
+}
+
+pub struct Updater {
+    dir: PathBuf,
+    source: Source,
+    current: Version,
+}
+
+impl Updater {
+    pub fn new(data: &Path, source: Source, current: Version) -> Self {
+        Self {
+            dir: data.join("actualizacion"),
+            source,
+            current,
+        }
+    }
+
+    pub fn every(&self) -> Duration {
+        self.source.every
+    }
+
+    fn program(&self, version: Version) -> PathBuf {
+        self.dir.join(format!("soundpad-{version}.exe"))
+    }
+
+    /// La versión bajada, si es mayor que esta y su firma sigue siendo buena.
+    pub fn ready(&self) -> Option<Ready> {
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(self.dir.join(READY)).ok()?).ok()?;
+        let version = Version::parse(&manifest.version).filter(|v| *v > self.current)?;
+        let program = self.program(version);
+        verify(&fs::read(&program).ok()?, &manifest, &self.source.key).ok()?;
+        Some(Ready { version, program })
+    }
+
+    /// Busca una versión mayor que la instalada y que la ya bajada. Al volver, la
+    /// que haya encontrado está comprobada y lista.
+    pub fn check(&self) -> Result<Option<Version>, String> {
+        let ready = self.ready().map(|r| r.version);
+        self.clean(ready);
+        // Solo en pruebas se usa un servidor de este mismo PC, sin HTTPS.
+        let local = self.source.url.starts_with("http://127.0.0.1:");
+        let agent = agent(!local);
+
+        let mut manifest = Vec::new();
+        let mut response = get(&agent, &self.source.url)?;
+        copy(&mut response, &mut manifest, MAX_MANIFEST)?;
+        let manifest: Manifest =
+            serde_json::from_slice(&manifest).map_err(|_| "el anuncio no se entiende")?;
+        let announced = Version::parse(&manifest.version).ok_or("versión mal escrita")?;
+        if announced <= ready.unwrap_or(self.current) {
+            return Ok(None);
+        }
+
+        fs::create_dir_all(&self.dir).map_err(text)?;
+        let partial = self.dir.join(PARTIAL);
+        let mut file = fs::File::create(&partial).map_err(text)?;
+        copy(&mut get(&agent, &manifest.url)?, &mut file, MAX_PROGRAM)?;
+        file.sync_all().map_err(text)?;
+        drop(file);
+        let checked = fs::read(&partial)
+            .map_err(text)
+            .and_then(|program| verify(&program, &manifest, &self.source.key));
+        if let Err(error) = checked {
+            let _ = fs::remove_file(&partial);
+            return Err(error);
+        }
+        fs::rename(&partial, self.program(announced)).map_err(text)?;
+        // De último: hasta aquí seguía lista la anterior.
+        let list = self.dir.join("lista.tmp");
+        fs::write(&list, serde_json::to_vec(&manifest).map_err(text)?).map_err(text)?;
+        fs::rename(list, self.dir.join(READY)).map_err(text)?;
+        self.clean(Some(announced));
+        Ok(Some(announced))
+    }
+
+    /// Borra descargas que ya no sirven. Lo que esté en uso queda para la próxima.
+    fn clean(&self, ready: Option<Version>) {
+        let keep = ready.map(|v| self.program(v));
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let needed =
+                Some(&path) == keep.as_ref() || name == BACKUP || (name == READY && keep.is_some());
+            if !needed {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn agent(https_only: bool) -> Agent {
+    let config = Agent::config_builder()
+        .https_only(https_only)
+        .user_agent("soundpad")
+        .timeout_resolve(Some(STALLED))
+        .timeout_connect(Some(STALLED))
+        .timeout_recv_response(Some(STALLED))
+        .timeout_per_read(Some(STALLED))
+        .timeout_global(Some(Duration::from_secs(15 * 60)));
+    // Usa los certificados y el cifrado de Windows.
+    #[cfg(windows)]
+    let config = config.tls_config(
+        ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    config.build().new_agent()
+}
+
+fn get(agent: &Agent, url: &str) -> Result<impl Read + use<>, String> {
+    let response = agent
+        .get(url)
+        .header("Cache-Control", "no-cache")
+        .call()
+        .map_err(text)?;
+    let expected = response.body().content_length();
+    let reader = response.into_body().into_reader();
+    Ok(Exact { reader, expected })
+}
+
+/// Falla si la descarga termina antes de lo anunciado.
+struct Exact<R> {
+    reader: R,
+    expected: Option<u64>,
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.reader.read(buffer)?;
+        if let Some(left) = &mut self.expected {
+            if count == 0 && *left > 0 && !buffer.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            *left = left.saturating_sub(count as u64);
+        }
+        Ok(count)
+    }
+}
+
+fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
+    let copied = io::copy(&mut from.take(limit + 1), to).map_err(text)?;
+    if copied > limit {
+        return Err("el archivo es demasiado grande".into());
+    }
+    Ok(())
+}
+
+/// Copia `new` sobre `target` en cuanto se cierre. Escribe en el mismo archivo,
+/// sin crear otros al lado, para que su icono no se mueva del escritorio. Si algo
+/// falla, deja el programa anterior.
+pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Result<(), String> {
+    let program = fs::read(new).map_err(text)?;
+    let previous = fs::read(target).map_err(text)?;
+    if program == previous {
+        return Ok(());
+    }
+    let dir = data.join("actualizacion");
+    fs::create_dir_all(&dir).map_err(text)?;
+    fs::write(dir.join(BACKUP), &previous).map_err(text)?;
+
+    // Mientras el programa siga abierto, Windows no deja ni empezar a escribir.
+    let step = Duration::from_millis(100);
+    let mut waited = Duration::ZERO;
+    let mut file = loop {
+        match fs::OpenOptions::new().write(true).open(target) {
+            Ok(file) => break file,
+            Err(error) if waited >= patience => return Err(text(error)),
+            Err(_) => {
+                thread::sleep(step);
+                waited += step;
+            }
+        }
+    };
+    let mut write = |content: &[u8]| {
+        io::Seek::rewind(&mut file)?;
+        file.write_all(content)?;
+        file.set_len(content.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(error) = write(&program) {
+        return Err(match write(&previous) {
+            Ok(()) => text(error),
+            Err(second) => format!("{error}; tampoco pude volver a la anterior: {second}"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;

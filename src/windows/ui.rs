@@ -4,7 +4,10 @@ use std::{
     cell::RefCell,
     path::PathBuf,
     rc::Rc,
-    sync::mpsc::{Sender, channel},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Sender, channel},
+    },
     thread,
     time::Duration,
 };
@@ -16,12 +19,13 @@ use slint::{
         winit::{event::WindowEvent, keyboard::ModifiersState},
     },
 };
-use soundpad_core::{library::Library, sound};
+use soundpad_core::{library::Library, sound, update::Version};
 
 use super::{
     app::{App, Event, Screen, Target, View},
     keys::{self, Capture},
     system,
+    updater::{self, AutoUpdate},
 };
 
 slint::include_modules!();
@@ -32,18 +36,50 @@ const STOP_ID: &str = "*";
 /// Al arrastrar varios archivos llega un aviso por cada uno: se juntan.
 const DROP_DELAY: Duration = Duration::from_millis(50);
 
+/// La persona pidió volver a abrir en la versión nueva.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     /// Lista completa; la ventana muestra solo lo que coincide con la búsqueda.
     static ROWS: RefCell<Vec<SoundRow>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Lo primero es la actualización: así funciona aunque falle todo lo demás.
 pub fn run() -> Result<(), String> {
-    if !system::claim_instance() {
+    let data = std::env::var_os("APPDATA").ok_or("No encuentro la carpeta APPDATA.")?;
+    let data = PathBuf::from(data).join("Soundpad");
+    if updater::install_if_asked(&data) {
+        return Ok(());
+    }
+    // Tras una actualización fallida, la app anterior puede seguir cerrándose.
+    let patience = Duration::from_secs(if updater::skips_install() { 10 } else { 0 });
+    if !system::claim_instance(patience) {
         system::focus_window("Soundpad");
         return Ok(());
     }
-    let data = std::env::var_os("APPDATA").ok_or("No encuentro la carpeta APPDATA.")?;
-    let (library, damaged) = Library::open(PathBuf::from(data).join("Soundpad"))?;
+    let _ = std::fs::create_dir_all(&data);
+    let Some(updates) = AutoUpdate::new(&data) else {
+        return show(data, None);
+    };
+    if updates.install_on_open() {
+        return Ok(());
+    }
+    show(data, Some(&updates))?;
+    let reopen = RESTART.load(Ordering::Relaxed);
+    if !updates.install(reopen) && reopen {
+        updater::reopen_as_is();
+    }
+    Ok(())
+}
+
+fn show(data: PathBuf, updates: Option<&AutoUpdate>) -> Result<(), String> {
+    let (found, versions) = channel();
+    let watch = updates.map(|u| {
+        u.watch(move |version| {
+            let _ = found.send(version);
+        })
+    });
+    let (library, damaged) = Library::open(data)?;
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -60,6 +96,7 @@ pub fn run() -> Result<(), String> {
     backend.set_monitor(settings.monitor);
     backend.set_protect_mic(settings.protect_mic);
     backend.set_mic_level(settings.mic_level.into());
+    backend.set_version(Version::current().to_string().into());
     if damaged {
         backend
             .set_notice("Los ajustes estaban dañados. Empiezo de cero y guardé una copia.".into());
@@ -71,10 +108,22 @@ pub fn run() -> Result<(), String> {
 
     let app = App::new(library, WindowScreen(window.as_weak()), events.clone());
     let worker = thread::spawn(move || app.run(incoming));
+    let weak = window.as_weak();
+    thread::spawn(move || {
+        for version in versions {
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let backend = window.global::<Backend>();
+                backend.set_new_version(version.to_string().into());
+            });
+        }
+    });
     let result = window.run();
     // Espera a que se guarden los ajustes.
     let _ = events.send(Event::Quit);
     let _ = worker.join();
+    if let Some(watch) = watch.filter(|_| result.is_ok()) {
+        watch.closed_well();
+    }
     result.map_err(|e| format!("Falló la ventana: {e}"))
 }
 
@@ -149,6 +198,11 @@ impl Screen for WindowScreen {
                 .set_mics(ModelRc::new(VecModel::from(names)));
         });
     }
+
+    fn restart(&self) {
+        RESTART.store(true, Ordering::Relaxed);
+        let _ = slint::quit_event_loop();
+    }
 }
 
 fn filter(backend: &Backend) {
@@ -182,6 +236,7 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
         }};
     }
     forward!(on_play, (id) => Event::Play(id.into()));
+    forward!(on_update, () => Event::Update);
     forward!(on_stop, () => Event::Stop);
     forward!(on_remove, (id) => Event::Remove(id.into()));
     forward!(on_set_volume, (volume) => Event::Volume(volume));

@@ -80,6 +80,10 @@ fn main() {
         backend.set_capturing("Bocina de fútbol".into());
         backend.set_notice(SharedString::from("Ese atajo ya lo usa \"Aplausos\"."));
     }
+    backend.set_version(env!("CARGO_PKG_VERSION").into());
+    if state == "filtro" {
+        backend.set_new_version("0.4.8".into());
+    }
     ui.set_about_open(state == "acerca");
 
     let (width, height) = ((880.0 * scale) as u32, (600.0 * scale) as u32);

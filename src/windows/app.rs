@@ -53,6 +53,8 @@ pub enum Event {
     DeviceLost,
     /// Cambió la salida por la que se oyen los sonidos.
     MonitorChanged,
+    /// Reiniciar para instalar la versión nueva.
+    Update,
     Quit,
 }
 
@@ -93,6 +95,8 @@ pub trait Screen {
     fn playing(&self, ids: Vec<String>);
     fn notice(&self, message: String);
     fn mics(&self, names: Vec<String>);
+    /// Cierra la ventana para volver a abrirla en la versión nueva.
+    fn restart(&self);
 }
 
 pub struct App<S> {
@@ -275,6 +279,12 @@ impl<S: Screen> App<S> {
                 }
             }
             Event::MonitorChanged => self.refresh_monitor(),
+            Event::Update => {
+                if !self.playing.is_empty() {
+                    return Err("espera a que termine el sonido, o detenlo, para actualizar".into());
+                }
+                self.screen.restart();
+            }
             Event::Quit => {}
         }
         Ok(())

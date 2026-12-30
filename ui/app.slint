@@ -25,6 +25,9 @@ export global Backend {
     in property <bool> missing-cable;
     in property <string> monitor-problem;
     in-out property <string> notice;
+    in property <string> version;
+    /// Versión bajada que espera un reinicio.
+    in property <string> new-version;
 
     in property <[string]> mics;
     in property <string> mic;
@@ -41,6 +44,7 @@ export global Backend {
     /// Sonido cuyo atajo se graba; "*" es el de detener todo.
     in-out property <string> capturing;
 
+    callback update();
     callback play(string);
     callback stop();
     callback add();
@@ -506,7 +510,7 @@ component About inherits Rectangle {
             padding: 20px;
             spacing: 16px;
             Text {
-                text: "Acerca de Soundpad";
+                text: "Soundpad " + Backend.version;
                 font-size: 18px;
                 font-weight: 600;
                 color: Theme.ink;
@@ -602,6 +606,23 @@ export component MainWindow inherits Window {
                             kind: ButtonKind.filled;
                             clicked => { Backend.get-cable(); }
                         }
+                    }
+                }
+            }
+
+            if Backend.new-version != "": Card {
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 20px;
+                    spacing: 16px;
+                    Label {
+                        text: "La versión " + Backend.new-version + " está lista";
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "Reiniciar para actualizar";
+                        kind: ButtonKind.filled;
+                        clicked => { Backend.update(); }
                     }
                 }
             }

@@ -1,10 +1,17 @@
 //! Pequeñas llamadas a Windows.
 
-use std::ptr::{null, null_mut};
+use std::{
+    ptr::{null, null_mut},
+    thread,
+    time::{Duration, Instant},
+};
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-    System::Threading::CreateMutexW,
+    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, SYSTEMTIME},
+    System::{
+        SystemInformation::GetLocalTime,
+        Threading::{CreateMutexW, WaitForSingleObject},
+    },
     UI::{
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
@@ -19,14 +26,56 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// `true` si no hay otro soundpad abierto: con dos, la voz saldría duplicada.
-/// Windows libera la marca al cerrar el proceso.
-pub fn claim_instance() -> bool {
+/// Windows libera la marca al cerrar el proceso. Con `patience`, espera a que se
+/// cierre el otro.
+pub fn claim_instance(patience: Duration) -> bool {
+    let start = Instant::now();
+    while !try_claim() {
+        if start.elapsed() >= patience {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+fn try_claim() -> bool {
     let name = wide("Local\\Kyouho.Soundpad");
     // SAFETY: `name` termina en cero y vive durante la llamada.
     unsafe {
         let mutex = CreateMutexW(null(), 0, name.as_ptr());
-        mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
+        let taken = !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+        if taken {
+            CloseHandle(mutex);
+        }
+        !taken
     }
+}
+
+/// Espera a que ningún otro proceso tenga esa marca y la toma hasta terminar.
+pub fn wait_turn(name: &str, limit: Duration) {
+    let name = wide(name);
+    // SAFETY: `name` termina en cero; Windows libera la marca al salir.
+    unsafe {
+        let mutex = CreateMutexW(null(), 0, name.as_ptr());
+        if !mutex.is_null() {
+            WaitForSingleObject(mutex, limit.as_millis() as u32);
+        }
+    }
+}
+
+/// Fecha y hora de este PC.
+pub fn local_time() -> String {
+    // SAFETY: `SYSTEMTIME` solo tiene números y la llamada la rellena.
+    let now = unsafe {
+        let mut now: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut now);
+        now
+    };
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+    )
 }
 
 /// Trae al frente la ventana con ese título.

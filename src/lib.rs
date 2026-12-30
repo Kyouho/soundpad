@@ -6,5 +6,6 @@ pub mod library;
 pub mod mixer;
 pub mod settings;
 pub mod sound;
+pub mod update;
 
 pub use nucleo::{link, mic, resample};

@@ -6,3 +6,4 @@ mod keys;
 mod mic_level;
 pub mod system;
 pub mod ui;
+pub mod updater;

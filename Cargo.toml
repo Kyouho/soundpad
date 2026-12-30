@@ -1,6 +1,6 @@
 [package]
 name = "soundpad"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 description = "Soundpad ligero para Windows"
 repository = "https://github.com/Kyouho/soundpad"
@@ -19,21 +19,25 @@ path = "src/main.rs"
 
 [dependencies]
 nucleo = { path = "nucleo" }
+minisign-verify = "0.3.2"
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "wav", "pcm", "ogg", "vorbis", "flac", "aac", "isomp4", "id3v1", "id3v2", "opt-simd"] }
+ureq = { version = "3.6.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 filtro = { path = "filtro" }
 # `realtime` da prioridad a los hilos de audio; sin ella hay cortes con la CPU ocupada.
 cpal = { version = "0.18.2", features = ["realtime"] }
+# El cifrado de Windows, en vez de incluir otro.
+ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default"] }
 rfd = { version = "0.18.0", default-features = false }
 windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Com_StructuredStorage"] }
 # La pide la macro `implement` de `windows`.
 windows-core = "0.62.2"
-windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_UI_Shell", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
 
 [profile.release]
 opt-level = 3
@@ -43,6 +47,7 @@ strip = true
 
 [dev-dependencies]
 hound = "3.5.1"
+minisign = "0.11.0"
 png = "0.18.1"
 tempfile = "3.27.0"
 
