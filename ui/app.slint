@@ -244,7 +244,7 @@ component Sidebar inherits Rectangle {
         VerticalLayout {
             spacing: 16px;
             alignment: start;
-            Caption { text: "VOLUMEN"; }
+            Caption { text: Backend.filter ? "VOLUMEN DE LOS SONIDOS" : "VOLUMEN"; }
             if !Backend.filter: VolumeControl {
                 label: "Tu voz";
                 value: Backend.mic-volume;
@@ -255,7 +255,7 @@ component Sidebar inherits Rectangle {
                 }
             }
             VolumeControl {
-                label: "Sonidos";
+                label: "Lo que oyen los demás";
                 value: Backend.volume;
                 changed(value) => {
                     Backend.volume = value;
@@ -263,7 +263,7 @@ component Sidebar inherits Rectangle {
                 }
             }
             VolumeControl {
-                label: "En tus auriculares";
+                label: "Lo que oyes tú";
                 value: Backend.monitor-volume;
                 enabled: Backend.monitor;
                 changed(value) => {

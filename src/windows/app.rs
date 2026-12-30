@@ -12,6 +12,7 @@ use std::{
 use soundpad_core::{
     hotkey::Hotkey,
     library::{Library, MAX_MIC_VOLUME, MAX_SOUND_VOLUME},
+    mixer::loudness,
 };
 
 use super::{
@@ -190,7 +191,13 @@ impl<S: Screen> App<S> {
             // Los volúmenes ya se ven en la ventana: no hace falta reenviarlos.
             Event::SoundVolume(id, volume) => {
                 let index = self.index(&id)?;
-                self.library.settings.sounds[index].volume = (volume as u8).min(MAX_SOUND_VOLUME);
+                let volume = (volume as u8).min(MAX_SOUND_VOLUME);
+                self.library.settings.sounds[index].volume = volume;
+                if self.playing.contains_key(&id)
+                    && let Some(engine) = &mut self.engine
+                {
+                    engine.set_gain(sound_key(&id), loudness(volume.into()));
+                }
                 self.unsaved = true;
             }
             Event::Volume(volume) => {
@@ -333,9 +340,7 @@ impl<S: Screen> App<S> {
             engine.refresh_monitor(&self.library.settings);
         }
         let end = Instant::now() + sound.duration();
-        let mut hasher = DefaultHasher::new();
-        id.hash(&mut hasher);
-        engine.play(hasher.finish(), sound, gain);
+        engine.play(sound_key(id), sound, gain);
         let mut playing = self.playing.clone();
         playing.insert(id.to_owned(), end);
         self.set_playing(playing);
@@ -482,6 +487,13 @@ impl<S: Screen> App<S> {
             capturing: self.capturing.clone(),
         });
     }
+}
+
+/// Número que identifica un sonido en el hilo de audio.
+fn sound_key(id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Primera letra en mayúscula y punto final.

@@ -9,6 +9,7 @@ use std::{
 
 use crate::{
     hotkey::Hotkey,
+    mixer::loudness,
     settings::{Entry, Settings},
     sound::{self, Sound},
 };
@@ -119,7 +120,7 @@ impl Library {
     /// Audio del sonido y su volumen propio.
     pub fn sound(&mut self, index: usize) -> Result<(Sound, f32), String> {
         let entry = self.entry(index)?;
-        let gain = entry.volume as f32 / 100.0;
+        let gain = loudness(entry.volume.into());
         let file = entry.file.clone();
         if let Some(position) = self.cache.iter().position(|(f, _)| *f == file) {
             let hit = self.cache.remove(position);

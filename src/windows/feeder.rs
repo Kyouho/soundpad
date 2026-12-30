@@ -58,6 +58,11 @@ impl Feeder {
         self.wake();
     }
 
+    pub fn set_gain(&mut self, id: u64, gain: f32) {
+        self.mixer.set_gain(id, gain);
+        self.wake();
+    }
+
     pub fn stop_all(&mut self) {
         self.mixer.stop_all();
         self.wake();

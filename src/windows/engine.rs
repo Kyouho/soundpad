@@ -139,6 +139,17 @@ impl Engine {
         }
     }
 
+    /// Cambia el volumen de un sonido, también si ya está sonando.
+    pub fn set_gain(&mut self, id: u64, gain: f32) {
+        if let Some(monitor) = &mut self.monitor {
+            monitor.handle.set_gain(id, gain);
+        }
+        match &mut self.route {
+            Route::Cable { output, .. } => output.handle.set_gain(id, gain),
+            Route::Filter(feeder) => feeder.set_gain(id, gain),
+        }
+    }
+
     pub fn stop_all(&mut self) {
         match &mut self.route {
             Route::Cable { output, .. } => output.handle.stop_all(),

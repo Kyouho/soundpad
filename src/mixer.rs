@@ -20,9 +20,18 @@ const BLOCK: usize = 256;
 /// Fundido al detener un sonido, para que no se oiga un chasquido.
 const STOP_FADE_MS: f32 = 10.0;
 
+/// Amplitud para un volumen en porcentaje. El oído no es lineal: al 50 % con la
+/// mitad de amplitud casi no se nota la diferencia; con el cuadrado, sí.
+pub fn loudness(percent: u16) -> f32 {
+    let level = percent as f32 / 100.0;
+    if level < 1.0 { level * level } else { level }
+}
+
 enum Command {
     /// El filtro solo hace falta si la frecuencia es distinta.
     Play(u64, Sound, f32, Option<Arc<Kernel>>),
+    /// Volumen nuevo de un sonido que ya suena.
+    Gain(u64, f32),
     StopAll,
 }
 
@@ -34,6 +43,8 @@ struct Voice {
     pos: f64,
     step: f64,
     gain: f32,
+    /// Volumen al que se acerca poco a poco.
+    target: f32,
     /// 1 mientras suena; baja a 0 al detenerlo.
     fade: f32,
     stopping: bool,
@@ -92,21 +103,22 @@ impl MixerHandle {
         Some(kernel)
     }
 
+    pub fn set_gain(&mut self, id: u64, gain: f32) {
+        let _ = self.commands.push(Command::Gain(id, gain));
+    }
+
     pub fn stop_all(&mut self) {
         let _ = self.commands.push(Command::StopAll);
     }
 
     pub fn set_volume(&self, percent: u16) {
-        store_percent(&self.volume, percent);
+        self.volume.store(loudness(percent).to_bits(), Relaxed);
     }
 
     pub fn set_mic_volume(&self, percent: u16) {
-        store_percent(&self.mic_volume, percent);
+        self.mic_volume
+            .store((percent as f32 / 100.0).to_bits(), Relaxed);
     }
-}
-
-fn store_percent(target: &AtomicU32, percent: u16) {
-    target.store((percent as f32 / 100.0).to_bits(), Relaxed);
 }
 
 pub struct Mixer {
@@ -163,6 +175,11 @@ impl Mixer {
 
     /// Llena un búfer intercalado con la mezcla.
     pub fn render(&mut self, out: &mut [f32]) {
+        // En silencio no hay nada que suavizar: el próximo sonido empieza ya con
+        // el volumen actual, no con el que había la última vez.
+        if self.voices.is_empty() {
+            self.current_volume = f32::from_bits(self.volume.load(Relaxed));
+        }
         while let Ok(command) = self.commands.pop() {
             match command {
                 Command::Play(id, sound, gain, kernel) => {
@@ -180,9 +197,15 @@ impl Mixer {
                         kernel,
                         pos: 0.0,
                         gain,
+                        target: gain,
                         fade: 1.0,
                         stopping: false,
                     });
+                }
+                Command::Gain(id, gain) => {
+                    for voice in self.voices.iter_mut().filter(|v| v.id == id) {
+                        voice.target = gain;
+                    }
                 }
                 Command::StopAll => self.voices.iter_mut().for_each(|v| v.stopping = true),
             }
@@ -212,11 +235,13 @@ impl Mixer {
             let slope = (volume - start) / block.len().max(1) as f32;
             self.current_volume = volume;
             self.voices.retain_mut(|voice| {
+                let change = (voice.target - voice.gain) / block.len().max(1) as f32;
                 for (i, mix) in block.iter_mut().enumerate() {
                     let Some(sample) = voice.sample() else {
                         return false;
                     };
                     *mix += sample * voice.gain * voice.fade * (start + slope * i as f32);
+                    voice.gain += change;
                     voice.pos += voice.step;
                     if voice.stopping {
                         voice.fade -= fade_step;
@@ -225,6 +250,7 @@ impl Mixer {
                         }
                     }
                 }
+                voice.gain = voice.target;
                 true
             });
 
@@ -285,6 +311,47 @@ mod tests {
         handle.set_mic_volume(200);
         mixer.render(&mut out);
         assert!((out[999] - 0.5).abs() < 5e-3);
+        assert!(max_jump(&out) < 0.01);
+    }
+
+    #[test]
+    fn every_volume_step_is_heard() {
+        let level = |volume: u16, gain: u16| {
+            let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, volume);
+            handle.play(1, constant(0.4, 48_000), loudness(gain));
+            let mut out = vec![0.0; 1_000];
+            mixer.render(&mut out);
+            out[999]
+        };
+        assert!((level(100, 100) - 0.4).abs() < 1e-3);
+        assert!((level(50, 100) - 0.1).abs() < 1e-3);
+        assert!((level(100, 50) - 0.1).abs() < 1e-3);
+        assert!((level(100, 200) - 0.8).abs() < 1e-3);
+        assert_eq!(level(0, 100), 0.0);
+        assert_eq!(level(100, 0), 0.0);
+    }
+
+    #[test]
+    fn volume_changed_in_silence_applies_from_the_start() {
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
+        let mut out = vec![0.0; 1_000];
+        mixer.render(&mut out);
+        handle.set_volume(0);
+        handle.play(1, constant(0.5, 48_000), 1.0);
+        mixer.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn changes_a_sound_while_it_plays() {
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
+        handle.play(1, constant(0.2, 48_000), 1.0);
+        handle.play(2, constant(0.2, 48_000), 1.0);
+        let mut out = vec![0.0; 1_000];
+        mixer.render(&mut out);
+        handle.set_gain(1, 0.25);
+        mixer.render(&mut out);
+        assert!((out[999] - 0.25).abs() < 1e-3);
         assert!(max_jump(&out) < 0.01);
     }
 
