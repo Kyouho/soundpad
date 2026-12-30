@@ -1,109 +1,165 @@
-//! Sonidos en memoria: mono, ya convertidos a la frecuencia de la salida.
+//! Lectura de archivos de audio.
 
-use std::{f32::consts::TAU, path::Path, sync::Arc};
+use std::{fs::File, path::Path, sync::Arc};
 
-pub type Sound = Arc<[f32]>;
+use symphonia::core::{
+    codecs::audio::AudioDecoderOptions,
+    errors::Error,
+    formats::{FormatOptions, TrackType, probe::Hint},
+    io::MediaSourceStream,
+    meta::MetadataOptions,
+};
 
-/// Tono corto de dos notas, para probar sin necesitar un archivo.
-pub fn chime(rate: u32) -> Sound {
-    let rate = rate as f32;
-    let len = (rate * 0.7) as usize;
-    (0..len)
-        .map(|i| {
-            let t = i as f32 / rate;
-            let note = |start: f32, freq: f32| {
-                let t = t - start;
-                if t < 0.0 {
-                    return 0.0;
-                }
-                let attack = (t / 0.005).min(1.0);
-                (TAU * freq * t).sin() * attack * (-t * 7.0).exp()
-            };
-            let fade_out = ((len - i) as f32 / (rate * 0.02)).min(1.0);
-            (note(0.0, 660.0) + note(0.15, 880.0)) * 0.35 * fade_out
-        })
-        .collect()
+pub const EXTENSIONS: [&str; 6] = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
+const MAX_SECONDS: usize = 5 * 60;
+
+/// Sonido en memoria: mono de 16 bits, a su frecuencia original.
+pub struct Clip {
+    pub samples: Box<[i16]>,
+    pub rate: u32,
 }
 
-pub fn load_wav(path: &Path, rate: u32) -> Result<Sound, hound::Error> {
-    let mut reader = hound::WavReader::open(path)?;
-    let spec = reader.spec();
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
-        hound::SampleFormat::Int => {
-            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .map(|s| s.map(|s| s as f32 * scale))
-                .collect::<Result<_, _>>()?
-        }
-    };
-    let mono: Vec<f32> = samples
-        .chunks_exact(spec.channels as usize)
-        .map(|f| f.iter().sum::<f32>() / f.len() as f32)
-        .collect();
-    Ok(resample(&mono, spec.sample_rate, rate).into())
-}
+pub type Sound = Arc<Clip>;
 
-/// Interpolación lineal: suficiente para la prueba.
-fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to || input.is_empty() {
-        return input.to_vec();
+impl Clip {
+    pub fn bytes(&self) -> usize {
+        size_of_val(&*self.samples)
     }
-    let step = from as f64 / to as f64;
-    let len = (input.len() as f64 / step) as usize;
-    (0..len)
-        .map(|i| {
-            let pos = i as f64 * step;
-            let index = pos as usize;
-            let a = input[index.min(input.len() - 1)];
-            let b = input[(index + 1).min(input.len() - 1)];
-            a + (b - a) * (pos - index as f64) as f32
-        })
-        .collect()
+}
+
+pub fn decode(path: &Path) -> Result<Clip, String> {
+    let file = File::open(path).map_err(|e| format!("no pude abrir el archivo: {e}"))?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(extension);
+    }
+    let unsupported = "no reconozco el formato de audio";
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|_| unsupported)?;
+    let track = format.default_track(TrackType::Audio).ok_or(unsupported)?;
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or(unsupported)?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|_| unsupported)?;
+
+    let mut mono: Vec<i16> = Vec::new();
+    let mut packet_samples: Vec<f32> = Vec::new();
+    let mut rate = 0;
+    // Un archivo truncado o dañado al final se usa hasta donde se pueda leer.
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let buffer = match decoder.decode(&packet) {
+            Ok(buffer) => buffer,
+            Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
+            Err(_) => break,
+        };
+        rate = buffer.spec().rate();
+        let channels = buffer.spec().channels().count().max(1);
+        packet_samples.resize(buffer.samples_interleaved(), 0.0);
+        buffer.copy_to_slice_interleaved(&mut packet_samples);
+        mono.extend(packet_samples.chunks_exact(channels).map(|frame| {
+            let sample = frame.iter().sum::<f32>() / channels as f32;
+            (sample * 32_768.0) as i16
+        }));
+        if mono.len() > MAX_SECONDS * rate as usize {
+            return Err(format!("dura más de {} minutos", MAX_SECONDS / 60));
+        }
+    }
+    if mono.is_empty() || rate == 0 {
+        return Err("no contiene audio".into());
+    }
+    Ok(Clip {
+        samples: mono.into(),
+        rate,
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
-    #[test]
-    fn resample_keeps_duration_and_pitch() {
-        let input: Vec<f32> = (0..44_100)
-            .map(|i| (TAU * 440.0 * i as f32 / 44_100.0).sin())
-            .collect();
-        let out = resample(&input, 44_100, 48_000);
-        assert!((out.len() as i64 - 48_000).abs() <= 1);
-        for (i, s) in out.iter().enumerate().take(47_000) {
-            let expected = (TAU * 440.0 * i as f32 / 48_000.0).sin();
-            assert!((s - expected).abs() < 0.01, "muestra {i}");
-        }
-    }
-
-    #[test]
-    fn loads_stereo_wav_as_mono() {
-        let path = std::env::temp_dir().join(format!("soundpad-{}.wav", std::process::id()));
+    /// WAV estéreo con un tono de 440 Hz solo en el canal izquierdo.
+    pub fn write_tone(path: &Path, seconds: f32) {
         let spec = hound::WavSpec {
             channels: 2,
-            sample_rate: 48_000,
+            sample_rate: 44_100,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
-        for _ in 0..100 {
-            writer.write_sample(16_384i16).unwrap();
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..(44_100.0 * seconds) as usize {
+            let sample = (TAU * 440.0 * i as f32 / 44_100.0).sin() * 16_000.0;
+            writer.write_sample(sample as i16).unwrap();
             writer.write_sample(0i16).unwrap();
         }
         writer.finalize().unwrap();
-        let sound = load_wav(&path, 48_000).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(sound.len(), 100);
-        assert!((sound[50] - 0.25).abs() < 1e-4);
+    }
+
+    fn zero_crossings(clip: &Clip) -> usize {
+        clip.samples
+            .windows(2)
+            .filter(|w| (w[0] < 0) != (w[1] < 0))
+            .count()
     }
 
     #[test]
-    fn chime_is_audible_and_does_not_clip() {
-        let peak = chime(48_000).iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!((0.2..1.0).contains(&peak), "pico {peak}");
+    fn decodes_wav_to_mono() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tono.wav");
+        write_tone(&path, 1.0);
+        let clip = decode(&path).unwrap();
+        assert_eq!((clip.rate, clip.samples.len()), (44_100, 44_100));
+        assert!((clip.samples.iter().max().unwrap() - 8_000).abs() < 10);
+        assert!((zero_crossings(&clip) as i32 - 880).abs() <= 2);
+    }
+
+    /// Necesita ffmpeg; sin él se omite.
+    #[test]
+    fn decodes_compressed_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("tono.wav");
+        write_tone(&wav, 1.0);
+        for name in ["t.mp3", "t.ogg", "t.flac", "t.m4a", "t.aac"] {
+            let path = dir.path().join(name);
+            let mut ffmpeg = std::process::Command::new("ffmpeg");
+            ffmpeg.args(["-v", "error", "-i"]).arg(&wav);
+            if name == "t.ogg" {
+                ffmpeg.args(["-c:a", "vorbis", "-strict", "-2"]);
+            }
+            match ffmpeg.arg(&path).status() {
+                Ok(status) => assert!(status.success(), "{name}"),
+                Err(_) => {
+                    eprintln!("sin ffmpeg: se omite");
+                    return;
+                }
+            }
+            let clip = decode(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let crossings = zero_crossings(&clip);
+            assert!((840..=960).contains(&crossings), "{name}: {crossings}");
+        }
+    }
+
+    #[test]
+    fn rejects_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nota.mp3");
+        std::fs::write(&path, "esto no es audio").unwrap();
+        assert!(decode(&path).is_err());
+        assert!(decode(&dir.path().join("no-existe.wav")).is_err());
     }
 }

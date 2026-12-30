@@ -1,6 +1,9 @@
-//! Motor de audio del soundpad, independiente del sistema operativo.
+//! Núcleo del soundpad, independiente del sistema operativo y de la interfaz.
 
 pub mod cable;
+pub mod hotkey;
+pub mod library;
 pub mod mic;
 pub mod mixer;
+pub mod settings;
 pub mod sound;

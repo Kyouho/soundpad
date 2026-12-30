@@ -2,14 +2,16 @@
 
 Soundpad ligero para Windows, en Rust. Mezcla tu micrófono con sonidos y los envía a Discord o a un juego por un cable de audio virtual.
 
-Estado: prueba de audio. Todavía no tiene interfaz.
+Estado: todas las funciones, con una consola provisional. La ventana está pendiente.
 
-## Probarlo
+## Usarlo
 
-1. Descarga [VB-CABLE](https://vb-audio.com/Cable/), descomprime el archivo, ejecuta `VBCABLE_Setup_x64.exe` como administrador y reinicia el PC. VB-CABLE es donationware: todas las contribuciones son bienvenidas.
-2. En la configuración de sonido de Windows, comprueba que tus altavoces y tu micrófono de siempre sigan siendo los predeterminados.
-3. Abre `soundpad-prueba.exe`, elige tu micrófono y pulsa Enter para reproducir el sonido. Para usar un sonido propio, arrastra un `.wav` sobre el `.exe`.
-4. En Discord, abre Ajustes > Voz y vídeo, elige `CABLE Output` como dispositivo de entrada y desactiva la supresión de ruido, que puede borrar los sonidos.
+1. Descarga [VB-CABLE](https://vb-audio.com/Cable/), descomprime el archivo, ejecuta el instalador como administrador y reinicia el PC. VB-CABLE es donationware: todas las contribuciones son bienvenidas.
+2. En el sonido de Windows, comprueba que tus altavoces y tu micrófono de siempre sigan siendo los predeterminados.
+3. Abre `soundpad.exe` y arrastra un audio (MP3, WAV, OGG, FLAC, M4A o AAC) a su ventana. Los primeros nueve sonidos reciben los atajos `Ctrl+Shift+1` a `Ctrl+Shift+9`, y `Ctrl+Shift+Retroceso` detiene todo.
+4. En Discord, abre Ajustes > Voz y vídeo, elige `CABLE Output` como entrada y tus auriculares como salida, y desactiva la supresión de ruido, que puede borrar los sonidos.
+
+Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 ## Compilar
 

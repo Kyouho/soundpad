@@ -1,70 +1,198 @@
 //! Mezcla la voz con los sonidos activos. Corre en el hilo de audio: no reserva
 //! memoria ni bloquea.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering::Relaxed},
+};
+
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::{mic::MicReader, sound::Sound};
 
 const MAX_VOICES: usize = 32;
 const BLOCK: usize = 256;
+/// Fundido al detener un sonido, para que no se oiga un chasquido.
+const STOP_FADE_MS: f32 = 10.0;
 
-pub enum Command {
-    Play(Sound),
+enum Command {
+    Play(Sound, f32),
     StopAll,
 }
 
 struct Voice {
     sound: Sound,
-    pos: usize,
+    pos: f64,
+    step: f64,
+    gain: f32,
+    /// 1 mientras suena; baja a 0 al detenerlo.
+    fade: f32,
+    stopping: bool,
+}
+
+impl Voice {
+    /// Interpolación cúbica entre las muestras vecinas.
+    fn sample(&self) -> Option<f32> {
+        let samples = &self.sound.samples;
+        let index = self.pos as usize;
+        if index >= samples.len() {
+            return None;
+        }
+        let at = |i: usize| samples.get(i).map_or(0.0, |s| *s as f32 / 32_768.0);
+        let b = at(index);
+        let t = (self.pos - index as f64) as f32;
+        if t == 0.0 {
+            return Some(b);
+        }
+        let a = if index == 0 { 0.0 } else { at(index - 1) };
+        let (c, d) = (at(index + 1), at(index + 2));
+        Some(
+            b + 0.5
+                * t
+                * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a))),
+        )
+    }
+}
+
+/// Controla un `Mixer` desde fuera del hilo de audio.
+pub struct MixerHandle {
+    commands: Producer<Command>,
+    volume: Arc<AtomicU32>,
+    mic_volume: Arc<AtomicU32>,
+    /// Copias de los sonidos enviados, para que la memoria nunca se libere en
+    /// el hilo de audio.
+    in_use: Vec<Sound>,
+}
+
+impl MixerHandle {
+    pub fn play(&mut self, sound: Sound, gain: f32) {
+        self.in_use.retain(|s| Arc::strong_count(s) > 1);
+        self.in_use.push(sound.clone());
+        // Si la cola está llena, la salida está detenida: el sonido se omite.
+        let _ = self.commands.push(Command::Play(sound, gain));
+    }
+
+    pub fn stop_all(&mut self) {
+        let _ = self.commands.push(Command::StopAll);
+    }
+
+    pub fn set_volume(&self, percent: u16) {
+        store_percent(&self.volume, percent);
+    }
+
+    pub fn set_mic_volume(&self, percent: u16) {
+        store_percent(&self.mic_volume, percent);
+    }
+}
+
+fn store_percent(target: &AtomicU32, percent: u16) {
+    target.store((percent as f32 / 100.0).to_bits(), Relaxed);
 }
 
 pub struct Mixer {
-    mic: MicReader,
+    mic: Option<MicReader>,
     commands: Consumer<Command>,
     voices: Vec<Voice>,
+    volume: Arc<AtomicU32>,
+    current_volume: f32,
+    mic_volume: Arc<AtomicU32>,
+    current_mic_volume: f32,
+    rate: u32,
     channels: usize,
     block: [f32; BLOCK],
 }
 
 impl Mixer {
-    /// Quien envía `Command::Play` debe conservar su copia del sonido mientras
-    /// suena, para que la memoria nunca se libere en el hilo de audio.
-    pub fn new(mic: MicReader, out_channels: u16) -> (Self, Producer<Command>) {
+    /// `mic` es la voz que se mezcla; sin ella solo se oyen los sonidos.
+    pub fn new(
+        mic: Option<MicReader>,
+        rate: u32,
+        channels: u16,
+        volume: u16,
+    ) -> (Self, MixerHandle) {
         let (tx, commands) = RingBuffer::new(64);
+        let handle = MixerHandle {
+            commands: tx,
+            volume: Arc::default(),
+            mic_volume: Arc::default(),
+            in_use: Vec::new(),
+        };
+        handle.set_volume(volume);
+        handle.set_mic_volume(100);
         let mixer = Self {
             mic,
             commands,
             voices: Vec::with_capacity(MAX_VOICES),
-            channels: out_channels.max(1) as usize,
+            volume: handle.volume.clone(),
+            current_volume: f32::from_bits(handle.volume.load(Relaxed)),
+            mic_volume: handle.mic_volume.clone(),
+            current_mic_volume: 1.0,
+            rate,
+            channels: channels.max(1) as usize,
             block: [0.0; BLOCK],
         };
-        (mixer, tx)
+        (mixer, handle)
     }
 
     /// Llena un búfer intercalado con la mezcla.
     pub fn render(&mut self, out: &mut [f32]) {
         while let Ok(command) = self.commands.pop() {
             match command {
-                Command::Play(sound) => {
-                    if self.voices.len() < MAX_VOICES {
-                        self.voices.push(Voice { sound, pos: 0 });
-                    }
+                Command::Play(sound, gain) if self.voices.len() < MAX_VOICES => {
+                    self.voices.push(Voice {
+                        step: sound.rate as f64 / self.rate as f64,
+                        sound,
+                        pos: 0.0,
+                        gain,
+                        fade: 1.0,
+                        stopping: false,
+                    });
                 }
-                Command::StopAll => self.voices.clear(),
+                Command::Play(..) => {}
+                Command::StopAll => self.voices.iter_mut().for_each(|v| v.stopping = true),
             }
         }
 
+        let fade_step = 1000.0 / (STOP_FADE_MS * self.rate as f32);
+        let volume = f32::from_bits(self.volume.load(Relaxed));
+        let mic_volume = f32::from_bits(self.mic_volume.load(Relaxed));
+
         for out in out.chunks_mut(BLOCK * self.channels) {
             let block = &mut self.block[..out.len() / self.channels];
-            self.mic.read(block);
-            self.voices.retain_mut(|voice| {
-                let rest = &voice.sound[voice.pos..];
-                for (mix, sample) in block.iter_mut().zip(rest) {
-                    *mix += sample;
+            match &mut self.mic {
+                Some(mic) => {
+                    mic.read(block);
+                    let start = self.current_mic_volume;
+                    let slope = (mic_volume - start) / block.len().max(1) as f32;
+                    self.current_mic_volume = mic_volume;
+                    for (i, sample) in block.iter_mut().enumerate() {
+                        *sample *= start + slope * i as f32;
+                    }
                 }
-                voice.pos += block.len().min(rest.len());
-                voice.pos < voice.sound.len()
+                None => block.fill(0.0),
+            }
+
+            // El volumen cambia poco a poco dentro del bloque.
+            let start = self.current_volume;
+            let slope = (volume - start) / block.len().max(1) as f32;
+            self.current_volume = volume;
+            self.voices.retain_mut(|voice| {
+                for (i, mix) in block.iter_mut().enumerate() {
+                    let Some(sample) = voice.sample() else {
+                        return false;
+                    };
+                    *mix += sample * voice.gain * voice.fade * (start + slope * i as f32);
+                    voice.pos += voice.step;
+                    if voice.stopping {
+                        voice.fade -= fade_step;
+                        if voice.fade <= 0.0 {
+                            return false;
+                        }
+                    }
+                }
+                true
             });
+
             for (frame, mix) in out.chunks_exact_mut(self.channels).zip(block.iter()) {
                 frame.fill(0.0);
                 let sample = soft_limit(*mix);
@@ -87,18 +215,29 @@ fn soft_limit(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mic::bridge;
+    use crate::{mic::bridge, sound::Clip};
+
+    fn constant(level: f32, len: usize) -> Sound {
+        Arc::new(Clip {
+            samples: vec![(level * 32_768.0) as i16; len].into(),
+            rate: 48_000,
+        })
+    }
+
+    fn max_jump(out: &[f32]) -> f32 {
+        out.windows(2)
+            .fold(0.0, |m, w| f32::max(m, (w[1] - w[0]).abs()))
+    }
 
     #[test]
     fn mixes_voice_and_sound() {
         let (mut writer, reader, _) = bridge(48_000, 1, 48_000);
-        let (mut mixer, mut tx) = Mixer::new(reader, 2);
+        let (mut mixer, mut handle) = Mixer::new(Some(reader), 48_000, 2, 100);
         writer.write(&[0.25; 4_800]);
-        let sound: Sound = vec![0.5; 700].into();
-        assert!(tx.push(Command::Play(sound.clone())).is_ok());
+        handle.play(constant(0.5, 700), 0.5);
         let mut out = vec![0.0; 2_000];
         mixer.render(&mut out);
-        assert!((out[1_000] - 0.75).abs() < 1e-3);
+        assert!((out[1_000] - 0.5).abs() < 1e-3);
         assert_eq!(out[1_000], out[1_001]);
         // El sonido acabó; queda solo la voz.
         assert!((out[1_998] - 0.25).abs() < 1e-3);
@@ -106,19 +245,71 @@ mod tests {
     }
 
     #[test]
-    fn overlaps_and_stops_sounds() {
-        let (_writer, reader, _) = bridge(48_000, 1, 48_000);
-        let (mut mixer, mut tx) = Mixer::new(reader, 1);
-        let sound: Sound = vec![0.2; 48_000].into();
+    fn volume_affects_sounds_but_not_voice() {
+        let (mut writer, reader, _) = bridge(48_000, 1, 48_000);
+        let (mut mixer, mut handle) = Mixer::new(Some(reader), 48_000, 1, 100);
+        writer.write(&[0.25; 5_000]);
+        handle.play(constant(0.4, 48_000), 1.0);
+        let mut out = vec![0.0; 1_000];
+        mixer.render(&mut out);
+        assert!((out[999] - 0.65).abs() < 1e-3);
+        handle.set_volume(0);
+        mixer.render(&mut out);
+        assert!((out[999] - 0.25).abs() < 5e-3);
+        assert!(max_jump(&out) < 0.01);
+        handle.set_mic_volume(200);
+        mixer.render(&mut out);
+        assert!((out[999] - 0.5).abs() < 5e-3);
+        assert!(max_jump(&out) < 0.01);
+    }
+
+    #[test]
+    fn overlaps_and_stops_without_click() {
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
         for _ in 0..2 {
-            assert!(tx.push(Command::Play(sound.clone())).is_ok());
+            handle.play(constant(0.2, 48_000), 1.0);
         }
-        let mut out = vec![0.0; 100];
+        let mut out = vec![0.0; 1_000];
         mixer.render(&mut out);
-        assert!((out[50] - 0.4).abs() < 1e-6);
-        assert!(tx.push(Command::StopAll).is_ok());
+        assert!((out[50] - 0.4).abs() < 1e-3);
+        handle.stop_all();
         mixer.render(&mut out);
-        assert_eq!(out[50], 0.0);
+        assert!(max_jump(&out) < 0.01);
+        assert_eq!(out[999], 0.0);
+        assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn converts_rate_keeping_pitch_and_duration() {
+        let tone = |i: f64, rate: f64| (std::f64::consts::TAU * 1_000.0 * i / rate).sin() * 0.5;
+        let sound = Arc::new(Clip {
+            samples: (0..44_100)
+                .map(|i| (tone(i as f64, 44_100.0) * 32_768.0) as i16)
+                .collect(),
+            rate: 44_100,
+        });
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
+        handle.play(sound, 1.0);
+        let mut out = vec![0.0; 48_100];
+        mixer.render(&mut out);
+        for (i, sample) in out.iter().enumerate().take(47_900).skip(10) {
+            let expected = tone(i as f64, 48_000.0) as f32;
+            assert!((sample - expected).abs() < 2e-3, "muestra {i}");
+        }
+        assert!(out[48_010..].iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn never_frees_sounds_on_the_audio_side() {
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
+        let sound = constant(0.1, 100);
+        let weak = Arc::downgrade(&sound);
+        handle.play(sound, 1.0);
+        mixer.render(&mut [0.0; 512]);
+        assert!(mixer.voices.is_empty());
+        assert_eq!(weak.strong_count(), 1);
+        handle.play(constant(0.1, 100), 1.0);
+        assert_eq!(weak.strong_count(), 0);
     }
 
     #[test]
