@@ -3,7 +3,9 @@
 param(
     # Identificador del micrófono en MMDevices\Audio\Capture, con llaves.
     [Parameter(Mandatory)][ValidatePattern('^\{[0-9a-fA-F-]{36}\}$')][string]$Microfono,
-    [Parameter(Mandatory)][string]$Registro
+    [Parameter(Mandatory)][string]$Registro,
+    # Quita antes el filtro instalado.
+    [switch]$Reemplazar
 )
 . (Join-Path $PSScriptRoot 'comun.ps1')
 Start-Transcript -LiteralPath $Registro -Force | Out-Null
@@ -11,6 +13,14 @@ $codigo = 1
 $empezado = $false
 try {
     if (-not (Test-Administrador)) { throw 'Hace falta permiso de administrador.' }
+    if ($Reemplazar -and (Test-Path -LiteralPath $Estado)) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'deshacer.ps1') -SinPausa | Out-Host
+        if ($LASTEXITCODE) { throw 'No pude quitar el filtro anterior.' }
+        # Comprueba que el Deshacer dejó Windows como estaba.
+        $clave = $HKLM.OpenSubKey($Audio)
+        Write-Host "Protección tras deshacer: '$($clave.GetValue('DisableProtectedAudioDG'))'"
+        $clave.Close()
+    }
     if (Test-Path -LiteralPath $Estado) { throw 'Ya está instalado. Ejecuta antes el Deshacer.' }
 
     $base = "SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$Microfono\FxProperties"
@@ -77,11 +87,13 @@ try {
     $clave = $HKLM.OpenSubKey($Audio, $true)
     $clave.SetValue('DisableProtectedAudioDG', 1, 'DWord')
     $clave.Close()
-    # Predeterminado, comunicaciones y voz; el modo sin procesar se deja intacto.
+    # Predeterminado, comunicaciones, voz y sin procesar. Este último es el que
+    # piden los navegadores y WhatsApp: sin él no oirían los sonidos.
     $modos = [string[]]@(
         '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
         '{98951333-B9CD-48B1-A0A3-FF40682D73F7}'
         '{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}'
+        '{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}'
     )
     foreach ($ruta in $claves) {
         $clave = Open-Valores $ruta
@@ -93,7 +105,7 @@ try {
     Restart-Audio
 
     # 5. Probar de verdad.
-    & (Join-Path $PSScriptRoot 'prueba_filtro.exe') microfono | Out-Host
+    & (Join-Path $PSScriptRoot 'prueba_filtro.exe') modos | Out-Host
     $codigo = $LASTEXITCODE
     Write-Host "Prueba: $codigo"
     if ($codigo -notin 0, 2) { throw 'El micrófono no funciona con el filtro.' }
