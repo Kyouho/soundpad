@@ -1,0 +1,399 @@
+//! Controla el audio, los atajos y los ajustes en su propio hilo. La ventana le
+//! envía eventos y recibe copias del estado para mostrar.
+
+use std::{
+    path::PathBuf,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    time::Duration,
+};
+
+use soundpad_core::{
+    hotkey::Hotkey,
+    library::{Library, MAX_MIC_VOLUME, MAX_SOUND_VOLUME},
+};
+
+use super::{
+    engine::{self, Engine, StartError},
+    hotkeys::{Hotkeys, KeyEvent},
+};
+
+const RETRY: Duration = Duration::from_secs(2);
+/// Espera tras mover un volumen antes de guardarlo.
+const SAVE_DELAY: Duration = Duration::from_millis(700);
+
+/// Los sonidos se identifican por el nombre de su archivo.
+pub enum Event {
+    Play(String),
+    Stop,
+    Add(Vec<PathBuf>),
+    Remove(String),
+    SoundVolume(String, f32),
+    Volume(f32),
+    MicVolume(f32),
+    MonitorVolume(f32),
+    Monitor(bool),
+    RefreshMics,
+    Mic(String),
+    StartCapture(Target),
+    CancelCapture,
+    ClearHotkey(Target),
+    Key(KeyEvent),
+    /// Se desconectó el micrófono o el cable.
+    DeviceLost,
+    /// Cambió la salida por la que se oyen los sonidos.
+    MonitorChanged,
+    Quit,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Target {
+    Stop,
+    Sound(String),
+}
+
+/// Lo que muestra la ventana.
+#[derive(Default)]
+pub struct View {
+    pub sounds: Vec<SoundView>,
+    pub connected: bool,
+    pub problem: String,
+    pub missing_cable: bool,
+    pub monitor_problem: String,
+    pub mic: String,
+    pub stop_hotkey: String,
+    pub stop_hotkey_rejected: bool,
+    pub capturing: Option<Target>,
+}
+
+pub struct SoundView {
+    pub id: String,
+    pub name: String,
+    pub hotkey: String,
+    pub hotkey_rejected: bool,
+    pub volume: u8,
+}
+
+pub trait Screen {
+    fn show(&self, view: View);
+    fn notice(&self, message: String);
+    fn mics(&self, names: Vec<String>);
+}
+
+pub struct App<S> {
+    library: Library,
+    screen: S,
+    hotkeys: Hotkeys,
+    /// Qué hace cada atajo registrado y si Windows lo rechazó.
+    registered: Vec<(Target, bool)>,
+    capturing: Option<Target>,
+    engine: Option<Engine>,
+    problem: Option<StartError>,
+    unsaved: bool,
+    events: Sender<Event>,
+}
+
+impl<S: Screen> App<S> {
+    pub fn new(library: Library, screen: S, events: Sender<Event>) -> Self {
+        let keys = events.clone();
+        Self {
+            library,
+            screen,
+            hotkeys: Hotkeys::new(move |event| {
+                let _ = keys.send(Event::Key(event));
+            }),
+            registered: Vec::new(),
+            capturing: None,
+            engine: None,
+            problem: None,
+            unsaved: false,
+            events,
+        }
+    }
+
+    pub fn run(mut self, incoming: Receiver<Event>) {
+        self.register_hotkeys();
+        self.connect();
+        self.show();
+        loop {
+            // Con todo conectado y guardado, duerme hasta el próximo evento.
+            let event = if self.unsaved {
+                incoming.recv_timeout(SAVE_DELAY)
+            } else if self.engine.is_none() {
+                incoming.recv_timeout(RETRY)
+            } else {
+                incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match event {
+                Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(event) => {
+                    if let Err(error) = self.handle(event) {
+                        self.screen.notice(sentence(&error));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.unsaved {
+                        self.save();
+                    }
+                    if self.engine.is_none() {
+                        self.connect();
+                        self.show();
+                    }
+                }
+            }
+        }
+        if self.unsaved {
+            self.save();
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> Result<(), String> {
+        match event {
+            Event::Play(id) => self.play(&id)?,
+            Event::Stop => self.stop(),
+            Event::Add(paths) => self.add(paths),
+            Event::Remove(id) => {
+                let result = self.index(&id).and_then(|i| self.library.remove(i));
+                self.register_hotkeys();
+                self.show();
+                result?;
+            }
+            // Los volúmenes ya se ven en la ventana: no hace falta reenviarlos.
+            Event::SoundVolume(id, volume) => {
+                let index = self.index(&id)?;
+                self.library.settings.sounds[index].volume = (volume as u8).min(MAX_SOUND_VOLUME);
+                self.unsaved = true;
+            }
+            Event::Volume(volume) => {
+                self.library.settings.volume = (volume as u8).min(100);
+                self.apply_volumes();
+            }
+            Event::MicVolume(volume) => {
+                self.library.settings.mic_volume = (volume as u16).min(MAX_MIC_VOLUME);
+                self.apply_volumes();
+            }
+            Event::MonitorVolume(volume) => {
+                self.library.settings.monitor_volume = (volume as u8).min(100);
+                self.apply_volumes();
+            }
+            Event::Monitor(on) => {
+                self.library.settings.monitor = on;
+                self.unsaved = true;
+                self.refresh_monitor();
+            }
+            Event::RefreshMics => self.screen.mics(engine::mic_names()),
+            Event::Mic(name) => {
+                self.library.settings.mic = Some(name);
+                self.engine = None;
+                self.connect();
+                self.show();
+                self.library.save()?;
+            }
+            Event::StartCapture(target) => {
+                self.capturing = Some(target);
+                self.hotkeys.capture();
+                self.show();
+            }
+            Event::CancelCapture => self.end_capture(),
+            Event::ClearHotkey(target) => {
+                let result = self.assign(&target, None);
+                self.end_capture();
+                result?;
+            }
+            Event::Key(KeyEvent::Pressed(id)) => match self.registered.get(id).cloned() {
+                Some((Target::Sound(sound), _)) => self.play(&sound)?,
+                Some((Target::Stop, _)) => self.stop(),
+                None => {}
+            },
+            Event::Key(KeyEvent::Captured(hotkey)) => {
+                // Una tecla puede llegar justo después de cancelar.
+                if let Some(target) = self.capturing.clone() {
+                    let result = match hotkey {
+                        Some(hotkey) => hotkey
+                            .checked()
+                            .and_then(|hotkey| self.assign(&target, Some(hotkey))),
+                        None => Ok(()),
+                    };
+                    self.end_capture();
+                    result?;
+                    let rejected = self.registered.iter().any(|(t, no)| *t == target && *no);
+                    if hotkey.is_some() && rejected {
+                        return Err("ese atajo ya lo usa otro programa. Prueba con otro".into());
+                    }
+                }
+            }
+            Event::DeviceLost => {
+                if self.engine.take().is_some() {
+                    self.connect();
+                    self.show();
+                }
+            }
+            Event::MonitorChanged => self.refresh_monitor(),
+            Event::Quit => {}
+        }
+        Ok(())
+    }
+
+    fn index(&self, id: &str) -> Result<usize, String> {
+        self.library
+            .position(id)
+            .ok_or_else(|| "ese sonido ya no está en la lista".into())
+    }
+
+    fn connect(&mut self) {
+        match Engine::start(&self.library.settings, self.events.clone()) {
+            Ok(engine) => {
+                self.engine = Some(engine);
+                self.problem = None;
+            }
+            Err(error) => self.problem = Some(error),
+        }
+    }
+
+    fn play(&mut self, id: &str) -> Result<(), String> {
+        let index = self.index(id)?;
+        let Some(engine) = &mut self.engine else {
+            return Err("todavía no hay audio".into());
+        };
+        let (sound, gain) = self.library.sound(index)?;
+        if engine.monitor_error.is_some() {
+            engine.refresh_monitor(&self.library.settings);
+        }
+        engine.play(sound, gain);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.stop_all();
+        }
+    }
+
+    fn add(&mut self, paths: Vec<PathBuf>) {
+        let mut added = 0;
+        let mut failure = None;
+        for path in paths {
+            match self.library.add(&path) {
+                Ok(_) => added += 1,
+                Err(error) => {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    failure = Some(format!(
+                        "No pude añadir \"{}\": {error}.",
+                        name.to_string_lossy()
+                    ));
+                }
+            }
+        }
+        if added > 0 {
+            self.register_hotkeys();
+            self.show();
+        }
+        if let Some(failure) = failure {
+            self.screen.notice(failure);
+        }
+    }
+
+    fn apply_volumes(&mut self) {
+        let settings = &self.library.settings;
+        if let Some(engine) = &self.engine {
+            engine.set_volume(settings.volume);
+            engine.set_mic_volume(settings.mic_volume);
+            engine.set_monitor_volume(settings.monitor_volume);
+        }
+        self.unsaved = true;
+    }
+
+    fn refresh_monitor(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.refresh_monitor(&self.library.settings);
+        }
+        self.show();
+    }
+
+    fn assign(&mut self, target: &Target, hotkey: Option<Hotkey>) -> Result<(), String> {
+        match target {
+            Target::Stop => self.library.set_stop_hotkey(hotkey),
+            Target::Sound(id) => {
+                let index = self.index(id)?;
+                self.library.set_hotkey(index, hotkey)
+            }
+        }
+    }
+
+    fn end_capture(&mut self) {
+        if self.capturing.take().is_some() {
+            self.register_hotkeys();
+            self.show();
+        }
+    }
+
+    fn register_hotkeys(&mut self) {
+        let settings = &self.library.settings;
+        let sounds = settings.sounds.iter();
+        let (targets, hotkeys): (Vec<_>, Vec<_>) = sounds
+            .filter_map(|s| Some((Target::Sound(s.file.clone()), s.hotkey?)))
+            .chain(settings.stop_hotkey.map(|hotkey| (Target::Stop, hotkey)))
+            .unzip();
+        self.capturing = None;
+        let rejected = self.hotkeys.set(hotkeys);
+        self.registered = targets
+            .into_iter()
+            .enumerate()
+            .map(|(i, target)| (target, rejected.contains(&i)))
+            .collect();
+    }
+
+    fn save(&mut self) {
+        self.unsaved = false;
+        if let Err(error) = self.library.save() {
+            self.screen.notice(sentence(&error));
+        }
+    }
+
+    fn show(&self) {
+        let settings = &self.library.settings;
+        let rejected = |target: Target| self.registered.contains(&(target, true));
+        let text = |hotkey: Option<Hotkey>| hotkey.map(|h| h.to_string()).unwrap_or_default();
+        let engine = self.engine.as_ref();
+        self.screen.show(View {
+            sounds: settings
+                .sounds
+                .iter()
+                .map(|sound| SoundView {
+                    id: sound.file.clone(),
+                    name: sound.name.clone(),
+                    hotkey: text(sound.hotkey),
+                    hotkey_rejected: rejected(Target::Sound(sound.file.clone())),
+                    volume: sound.volume,
+                })
+                .collect(),
+            connected: engine.is_some(),
+            problem: match &self.problem {
+                None => String::new(),
+                Some(StartError::MissingCable) => {
+                    "Falta VB-CABLE. Instálalo y reinicia el PC.".into()
+                }
+                Some(StartError::Other(error)) => sentence(error),
+            },
+            missing_cable: matches!(self.problem, Some(StartError::MissingCable)),
+            monitor_problem: engine
+                .and_then(|e| e.monitor_error.as_deref())
+                .map(sentence)
+                .unwrap_or_default(),
+            mic: engine.map(|e| e.mic_name.clone()).unwrap_or_default(),
+            stop_hotkey: text(settings.stop_hotkey),
+            stop_hotkey_rejected: rejected(Target::Stop),
+            capturing: self.capturing.clone(),
+        });
+    }
+}
+
+/// Primera letra en mayúscula y punto final.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut sentence: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    sentence.push('.');
+    sentence
+}

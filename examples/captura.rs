@@ -1,0 +1,93 @@
+//! Dibuja la ventana con datos de ejemplo en un PNG, sin abrirla.
+//! Uso: cargo run --example captura -- salida.png [estado] [escala]
+
+use std::{fs::File, rc::Rc};
+
+use slint::{
+    ComponentHandle, ModelRc, PhysicalSize, PlatformError, SharedString, VecModel,
+    platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    },
+};
+
+slint::include_modules!();
+
+struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let state = args.get(2).map_or("lista", String::as_str);
+    let scale: f32 = args.get(3).map_or(1.0, |s| s.parse().unwrap());
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let ui = MainWindow::new().unwrap();
+    let backend = ui.global::<Backend>();
+
+    let names = [
+        ("Aplausos", "Ctrl+Shift+1"),
+        ("Bocina de fútbol", "Ctrl+Shift+2"),
+        ("Grillos", "F8"),
+        (
+            "Un nombre larguísimo para comprobar que el texto se corta bien",
+            "Ctrl+Alt+Shift+Num4",
+        ),
+        ("Redoble de tambores", ""),
+        ("Risa malvada", "Ctrl+Shift+6"),
+        ("Trombón triste", "Ctrl+Shift+7"),
+        ("Violín", "Ctrl+Shift+8"),
+        ("Zumbido", "Ctrl+Shift+9"),
+    ];
+    let rows: Vec<SoundRow> = names
+        .iter()
+        .enumerate()
+        .map(|(i, (name, hotkey))| SoundRow {
+            id: (*name).into(),
+            name: (*name).into(),
+            hotkey: (*hotkey).into(),
+            hotkey_rejected: i == 2,
+            volume: 100.0 - i as f32 * 5.0,
+        })
+        .collect();
+    let empty = matches!(state, "vacio" | "error");
+    if !empty {
+        backend.set_total(rows.len() as i32);
+        backend.set_sounds(ModelRc::new(VecModel::from(rows)));
+    }
+    backend.set_connected(state != "error");
+    if state == "error" {
+        backend.set_problem("No encuentro VB-CABLE. Instálalo y reinicia el PC.".into());
+        backend.set_missing_cable(true);
+    } else {
+        backend.set_mic("Micrófono (2- Realtek(R) Audio)".into());
+    }
+    backend.set_volume(80.0);
+    backend.set_mic_volume(150.0);
+    backend.set_monitor_volume(50.0);
+    backend.set_monitor(true);
+    backend.set_stop_hotkey("Ctrl+Shift+Retroceso".into());
+    if state == "grabar" {
+        backend.set_capturing("Bocina de fútbol".into());
+        backend.set_notice(SharedString::from("Ese atajo ya lo usa \"Aplausos\"."));
+    }
+    ui.set_about_open(state == "acerca");
+
+    let (width, height) = ((880.0 * scale) as u32, (600.0 * scale) as u32);
+    window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    window.set_size(PhysicalSize::new(width, height));
+    ui.show().unwrap();
+    let image = ui.window().take_snapshot().unwrap();
+    let file = File::create(&args[1]).unwrap();
+    let mut encoder = png::Encoder::new(file, image.width(), image.height());
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(image.as_bytes()).unwrap();
+}

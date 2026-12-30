@@ -16,6 +16,7 @@ use crate::{
 /// Audio decodificado que se conserva para no volver a leerlo.
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOUND_VOLUME: u8 = 200;
+pub const MAX_MIC_VOLUME: u16 = 300;
 
 pub struct Library {
     dir: PathBuf,
@@ -110,6 +111,11 @@ impl Library {
             .ok_or_else(|| "no hay un sonido con ese número".into())
     }
 
+    /// Posición del sonido guardado en `file`, que lo identifica.
+    pub fn position(&self, file: &str) -> Option<usize> {
+        self.settings.sounds.iter().position(|s| s.file == file)
+    }
+
     /// Audio del sonido y su volumen propio.
     pub fn sound(&mut self, index: usize) -> Result<(Sound, f32), String> {
         let entry = self.entry(index)?;
@@ -137,6 +143,15 @@ impl Library {
             });
         }
         self.settings.sounds[index].hotkey = hotkey;
+        self.save()
+    }
+
+    pub fn set_stop_hotkey(&mut self, hotkey: Option<Hotkey>) -> Result<(), String> {
+        if let Some(Some(owner)) = hotkey.and_then(|h| self.hotkey_owner(h)) {
+            let name = &self.settings.sounds[owner].name;
+            return Err(format!("ese atajo ya lo usa \"{name}\""));
+        }
+        self.settings.stop_hotkey = hotkey;
         self.save()
     }
 
@@ -214,6 +229,8 @@ mod tests {
         assert!(library.set_hotkey(1, Hotkey::default_for(0)).is_err());
         assert!(library.set_hotkey(1, Some(Hotkey::default_stop())).is_err());
         assert!(library.set_hotkey(0, Hotkey::default_for(0)).is_ok());
+        assert!(library.set_stop_hotkey(Hotkey::default_for(0)).is_err());
+        assert!(library.set_stop_hotkey("F6".parse().ok()).is_ok());
         assert!(library.set_hotkey(1, "F5".parse().ok()).is_ok());
     }
 

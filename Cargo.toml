@@ -1,6 +1,6 @@
 [package]
 name = "soundpad"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Soundpad ligero para Windows"
 repository = "https://github.com/Kyouho/soundpad"
@@ -18,12 +18,14 @@ path = "src/main.rs"
 rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "wav", "pcm", "ogg", "vorbis", "flac", "aac", "isomp4", "id3v1", "id3v2", "opt-simd"] }
 
 [target.'cfg(windows)'.dependencies]
 # `realtime` da prioridad a los hilos de audio; sin ella hay cortes con la CPU ocupada.
 cpal = { version = "0.18.2", features = ["realtime"] }
-windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_Security"] }
+rfd = { version = "0.18.0", default-features = false }
+windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_UI_Shell"] }
 
 [profile.release]
 opt-level = 3
@@ -33,4 +35,9 @@ strip = true
 
 [dev-dependencies]
 hound = "3.5.1"
+png = "0.18.1"
 tempfile = "3.27.0"
+
+[build-dependencies]
+slint-build = "1.19.1"
+winresource = "0.1.34"

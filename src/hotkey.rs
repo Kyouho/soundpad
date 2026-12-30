@@ -53,6 +53,26 @@ impl Hotkey {
         })
     }
 
+    /// Rechaza las combinaciones que no se pueden escribir o que le quitarían
+    /// una tecla normal a todos los programas.
+    pub fn checked(self) -> Result<Self, String> {
+        let known = parse_key(
+            &Self {
+                modifiers: 0,
+                ..self
+            }
+            .to_string(),
+        ) == Some(self.key);
+        if !known {
+            return Err("esa tecla no se puede usar como atajo".into());
+        }
+        let safe_alone = matches!(self.key, 0x70..=0x87 | 0x60..=0x6F | 0x13 | 0x2D | 0x91);
+        if self.modifiers & !SHIFT == 0 && !safe_alone {
+            return Err("combina esa tecla con Ctrl, Alt o Win, o usa una de F1 a F24".into());
+        }
+        Ok(self)
+    }
+
     pub fn default_stop() -> Self {
         Self {
             modifiers: CTRL | SHIFT,
@@ -81,14 +101,7 @@ impl FromStr for Hotkey {
             }
         }
         let key = key.ok_or("falta la tecla")?;
-        // Un atajo global le quita la tecla a todos los programas.
-        let safe_alone = matches!(key, 0x70..=0x87 | 0x60..=0x6F | 0x13 | 0x2D | 0x91);
-        if modifiers & !SHIFT == 0 && !safe_alone {
-            return Err(
-                "esa tecla necesita Ctrl, Alt o Win, o no podrías escribir con ella".into(),
-            );
-        }
-        Ok(Self { modifiers, key })
+        Self { modifiers, key }.checked()
     }
 }
 
@@ -185,6 +198,21 @@ mod tests {
             "Ctrl+ñ",
         ] {
             assert!(text.parse::<Hotkey>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_key_codes() {
+        for key in [0x00, 0x1B, 0xC0, 0xFF, 0x88] {
+            assert!(
+                Hotkey {
+                    modifiers: CTRL,
+                    key
+                }
+                .checked()
+                .is_err(),
+                "{key:#x}"
+            );
         }
     }
 

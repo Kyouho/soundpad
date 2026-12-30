@@ -1,30 +1,39 @@
 //! Conecta los dispositivos de audio con el mezclador.
 
-use std::sync::{Arc, mpsc::Sender};
+use std::sync::mpsc::Sender;
 
 use cpal::{
     Device, ErrorKind, Host, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use soundpad_core::{
-    cable,
-    mic::{self, Stats},
+    cable, mic,
     mixer::{Mixer, MixerHandle},
     settings::Settings,
     sound::Sound,
 };
 
-use crate::Event;
+use super::app::Event;
 
 struct Output {
     handle: MixerHandle,
     _stream: Stream,
 }
 
+pub enum StartError {
+    MissingCable,
+    Other(String),
+}
+
+impl From<String> for StartError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 /// Micrófono + sonidos hacia el cable y, si se quiere, sonidos hacia los auriculares.
 pub struct Engine {
     pub mic_name: String,
-    pub stats: Arc<Stats>,
     /// Por qué no se oyen los sonidos en los auriculares, si se pidió.
     pub monitor_error: Option<String>,
     cable: Output,
@@ -34,23 +43,19 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(settings: &Settings, events: Sender<Event>) -> Result<Self, String> {
+    pub fn start(settings: &Settings, events: Sender<Event>) -> Result<Self, StartError> {
         let host = cpal::default_host();
         let mut outputs = named(host.output_devices());
         let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
         let Some(index) = cable::find_input(&names) else {
-            return Err(
-                "no encuentro VB-CABLE. Instálalo desde https://vb-audio.com/Cable/ y \
-                 reinicia el PC"
-                    .into(),
-            );
+            return Err(StartError::MissingCable);
         };
         let cable_device = outputs.swap_remove(index).1;
         let (mic_name, mic_device) = pick_mic(&host, settings.mic.as_deref())?;
 
         let mic_config: StreamConfig = mic_device.default_input_config().map_err(mic_error)?.into();
         let cable_config = output_config(&cable_device)?;
-        let (mut writer, reader, stats) = mic::bridge(
+        let (mut writer, reader, _) = mic::bridge(
             mic_config.sample_rate,
             mic_config.channels,
             cable_config.sample_rate,
@@ -87,7 +92,6 @@ impl Engine {
 
         let mut engine = Self {
             mic_name,
-            stats,
             monitor_error: None,
             cable,
             monitor: None,

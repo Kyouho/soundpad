@@ -1,0 +1,230 @@
+//! La ventana. Todo lo que tarda o usa audio ocurre en el hilo de `App`.
+
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc::{Sender, channel},
+    thread,
+    time::Duration,
+};
+
+use slint::{
+    ComponentHandle, ModelRc, SharedString, VecModel, Weak,
+    winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
+};
+use soundpad_core::{library::Library, sound};
+
+use super::{
+    app::{App, Event, Screen, Target, View},
+    system,
+};
+
+slint::include_modules!();
+
+const CABLE_URL: &str = "https://vb-audio.com/Cable/";
+/// Identifica en la ventana el atajo de detener todo. No puede ser un archivo.
+const STOP_ID: &str = "*";
+/// Al arrastrar varios archivos llega un aviso por cada uno: se juntan.
+const DROP_DELAY: Duration = Duration::from_millis(50);
+
+thread_local! {
+    /// Lista completa; la ventana muestra solo lo que coincide con la búsqueda.
+    static ROWS: RefCell<Vec<SoundRow>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn run() -> Result<(), String> {
+    if !system::claim_instance() {
+        system::focus_window("Soundpad");
+        return Ok(());
+    }
+    let data = std::env::var_os("APPDATA").ok_or("No encuentro la carpeta APPDATA.")?;
+    let (library, damaged) = Library::open(PathBuf::from(data).join("Soundpad"))?;
+
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .select()
+        .map_err(|e| format!("No pude abrir la ventana: {e}"))?;
+    let window = MainWindow::new().map_err(|e| format!("No pude abrir la ventana: {e}"))?;
+
+    let backend = window.global::<Backend>();
+    let settings = &library.settings;
+    backend.set_volume(settings.volume.into());
+    backend.set_mic_volume(settings.mic_volume.into());
+    backend.set_monitor_volume(settings.monitor_volume.into());
+    backend.set_monitor(settings.monitor);
+    if damaged {
+        backend
+            .set_notice("Los ajustes estaban dañados. Empiezo de cero y guardé una copia.".into());
+    }
+
+    let (events, incoming) = channel();
+    connect_callbacks(&window, &events);
+    accept_drops(&window, &events);
+
+    let app = App::new(library, WindowScreen(window.as_weak()), events.clone());
+    let worker = thread::spawn(move || app.run(incoming));
+    let result = window.run();
+    // Espera a que se guarden los ajustes.
+    let _ = events.send(Event::Quit);
+    let _ = worker.join();
+    result.map_err(|e| format!("Falló la ventana: {e}"))
+}
+
+struct WindowScreen(Weak<MainWindow>);
+
+impl Screen for WindowScreen {
+    fn show(&self, view: View) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let backend = window.global::<Backend>();
+            backend.set_total(view.sounds.len() as i32);
+            ROWS.set(
+                view.sounds
+                    .into_iter()
+                    .map(|sound| SoundRow {
+                        id: sound.id.into(),
+                        name: sound.name.into(),
+                        hotkey: sound.hotkey.into(),
+                        hotkey_rejected: sound.hotkey_rejected,
+                        volume: sound.volume.into(),
+                    })
+                    .collect(),
+            );
+            filter(&backend);
+            backend.set_connected(view.connected);
+            backend.set_problem(view.problem.into());
+            backend.set_missing_cable(view.missing_cable);
+            backend.set_monitor_problem(view.monitor_problem.into());
+            backend.set_mic(view.mic.into());
+            backend.set_stop_hotkey(view.stop_hotkey.into());
+            backend.set_stop_hotkey_rejected(view.stop_hotkey_rejected);
+            backend.set_capturing(match view.capturing {
+                None => SharedString::default(),
+                Some(Target::Stop) => STOP_ID.into(),
+                Some(Target::Sound(id)) => id.into(),
+            });
+        });
+    }
+
+    fn notice(&self, message: String) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            window.global::<Backend>().set_notice(message.into());
+        });
+    }
+
+    fn mics(&self, names: Vec<String>) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
+            window
+                .global::<Backend>()
+                .set_mics(ModelRc::new(VecModel::from(names)));
+        });
+    }
+}
+
+fn filter(backend: &Backend) {
+    let query = backend.get_query().trim().to_lowercase();
+    let rows: Vec<SoundRow> = ROWS.with_borrow(|rows| {
+        rows.iter()
+            .filter(|row| row.name.to_lowercase().contains(&query))
+            .cloned()
+            .collect()
+    });
+    backend.set_sounds(ModelRc::new(VecModel::from(rows)));
+}
+
+fn target(id: SharedString) -> Target {
+    match id.as_str() {
+        STOP_ID => Target::Stop,
+        _ => Target::Sound(id.into()),
+    }
+}
+
+fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
+    let backend = window.global::<Backend>();
+
+    /// Conecta un aviso de la ventana con el evento que le corresponde.
+    macro_rules! forward {
+        ($callback:ident, |$($arg:ident),*| $event:expr) => {{
+            let events = events.clone();
+            backend.$callback(move |$($arg),*| {
+                let _ = events.send($event);
+            });
+        }};
+    }
+    forward!(on_play, |id| Event::Play(id.into()));
+    forward!(on_stop, | | Event::Stop);
+    forward!(on_remove, |id| Event::Remove(id.into()));
+    forward!(on_set_volume, |volume| Event::Volume(volume));
+    forward!(on_set_mic_volume, |volume| Event::MicVolume(volume));
+    forward!(on_set_monitor_volume, |volume| Event::MonitorVolume(volume));
+    forward!(on_set_monitor, |on| Event::Monitor(on));
+    forward!(on_refresh_mics, | | Event::RefreshMics);
+    forward!(on_set_mic, |name| Event::Mic(name.into()));
+    forward!(on_start_capture, |id| Event::StartCapture(target(id)));
+    forward!(on_cancel_capture, | | Event::CancelCapture);
+    forward!(on_clear_hotkey, |id| Event::ClearHotkey(target(id)));
+
+    let sender = events.clone();
+    backend.on_set_sound_volume(move |id, volume| {
+        ROWS.with_borrow_mut(|rows| {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == id) {
+                row.volume = volume;
+            }
+        });
+        let _ = sender.send(Event::SoundVolume(id.into(), volume));
+    });
+
+    let weak = window.as_weak();
+    backend.on_search(move |_| {
+        if let Some(window) = weak.upgrade() {
+            filter(&window.global::<Backend>());
+        }
+    });
+
+    backend.on_get_cable(|| system::open_url(CABLE_URL));
+
+    let sender = events.clone();
+    let weak = window.as_weak();
+    backend.on_add(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Añadir sonidos")
+            .add_filter("Audio", &sound::EXTENSIONS)
+            .set_parent(&window.window().window_handle())
+            .pick_files();
+        let sender = sender.clone();
+        let _ = slint::spawn_local(async move {
+            if let Some(files) = dialog.await {
+                let paths = files.iter().map(|f| f.path().to_owned()).collect();
+                let _ = sender.send(Event::Add(paths));
+            }
+        });
+    });
+}
+
+fn accept_drops(window: &MainWindow, events: &Sender<Event>) {
+    let events = events.clone();
+    let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    window.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::DroppedFile(path) => {
+                let first = dropped.borrow().is_empty();
+                dropped.borrow_mut().push(path.clone());
+                if first {
+                    let (dropped, events) = (dropped.clone(), events.clone());
+                    slint::Timer::single_shot(DROP_DELAY, move || {
+                        let _ = events.send(Event::Add(dropped.take()));
+                    });
+                }
+            }
+            // Las teclas solo se leen con el soundpad en primer plano.
+            WindowEvent::Focused(false) => {
+                let _ = events.send(Event::CancelCapture);
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}

@@ -1,0 +1,379 @@
+import { Theme } from "theme.slint";
+
+export global Icons {
+    out property <string> play: "M7 4 L20 12 L7 20 Z";
+    out property <string> trash: "M3 6 H21 M19 6 V20 C19 21 18 22 17 22 H7 C6 22 5 21 5 20 V6 M8 6 V4 C8 3 9 2 10 2 H14 C15 2 16 3 16 4 V6 M10 11 V17 M14 11 V17";
+    out property <string> search: "M11 3 A8 8 0 1 0 11 19 A8 8 0 1 0 11 3 M21 21 L16.7 16.7";
+    out property <string> plus: "M5 12 H19 M12 5 V19";
+    out property <string> chevron: "M6 9 L12 15 L18 9";
+    out property <string> check: "M5 12 L10 17 L19 7";
+}
+
+export component Icon inherits Rectangle {
+    in property <string> commands;
+    in property <color> ink: Theme.ink;
+    in property <bool> filled;
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        stroke: root.ink;
+        stroke-width: root.size * 2 / 24;
+        fill: root.filled ? root.ink : transparent;
+    }
+}
+
+export component Label inherits Text {
+    font-size: 14px;
+    color: Theme.ink;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Caption inherits Text {
+    font-size: 12px;
+    letter-spacing: 0.6px;
+    color: Theme.mid-gray;
+}
+
+export enum ButtonKind { filled, ghost, outline, destructive }
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <ButtonKind> kind: ghost;
+    callback clicked;
+
+    property <color> ink: root.kind == ButtonKind.filled ? Theme.surface-alt
+        : root.kind == ButtonKind.destructive ? Theme.ember : Theme.ink;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    height: 36px;
+    min-width: layout.min-width;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-control;
+    border-width: scope.has-focus || root.kind == ButtonKind.outline ? 1px : 0px;
+    border-color: scope.has-focus ? Theme.mid-gray : Theme.hairline;
+    background: root.kind == ButtonKind.filled ? (touch.has-hover ? Theme.ink-soft : Theme.ink)
+        : root.kind == ButtonKind.ghost ? (touch.has-hover ? Theme.hairline : Theme.canvas)
+        : (touch.has-hover ? Theme.canvas : transparent);
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    layout := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: root.icon;
+                ink: root.ink;
+            }
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: root.ink;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> filled;
+    in property <color> ink: Theme.mid-gray;
+    in property <color> hover-ink: Theme.ink;
+    in property <color> fill: transparent;
+    in property <color> hover-fill: Theme.canvas;
+    callback clicked;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.radius-control;
+    border-width: scope.has-focus ? 1px : 0px;
+    border-color: Theme.mid-gray;
+    background: touch.has-hover ? root.hover-fill : root.fill;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: root.icon;
+        ink: touch.has-hover ? root.hover-ink : root.ink;
+        filled: root.filled;
+    }
+}
+
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <float> maximum: 100;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback changed(float);
+
+    property <length> travel: root.width - 16px;
+    property <float> part: clamp(root.value / root.maximum, 0, 1);
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 5;
+    accessible-action-set-value(text) => { root.set(text.to-float()); }
+
+    function set(wanted: float) {
+        if (root.enabled) {
+            root.changed(round(clamp(wanted, 0, root.maximum)));
+        }
+    }
+
+    height: 24px;
+    min-width: 72px;
+    opacity: root.enabled ? 1 : 0.4;
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.set(root.value - 5);
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.set(root.value + 5);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Rectangle {
+        y: 10px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.hairline;
+        Rectangle {
+            x: 0;
+            width: 8px + root.travel * root.part;
+            border-radius: 2px;
+            background: Theme.ink;
+        }
+    }
+
+    Rectangle {
+        x: root.travel * root.part;
+        y: 4px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.paper;
+        border-width: scope.has-focus ? 2px : 1px;
+        border-color: Theme.ink;
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        function follow() {
+            root.set((self.mouse-x - 8px) / root.travel * root.maximum);
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                self.follow();
+            }
+        }
+        moved => { self.follow(); }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled;
+
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(); }
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: scope.has-focus ? 1px : 0px;
+    border-color: Theme.mid-gray;
+    background: root.checked ? Theme.ink : Theme.hairline;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Rectangle {
+        x: root.checked ? 18px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.paper;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component SearchField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback edited(string);
+
+    height: 36px;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-control;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.mid-gray : Theme.hairline;
+    background: Theme.paper;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                commands: Icons.search;
+                ink: Theme.mid-gray;
+            }
+        }
+        Rectangle {
+            clip: true;
+            if input.text == "": Label {
+                x: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                color: Theme.mid-gray;
+            }
+            input := TextInput {
+                font-size: 14px;
+                color: Theme.ink;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-label: root.placeholder;
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+/// Muestra un atajo; al pulsarlo se graba uno nuevo.
+export component HotkeyBadge inherits Rectangle {
+    in property <string> hotkey;
+    in property <bool> capturing;
+    in property <bool> rejected;
+    in property <color> base: Theme.canvas;
+    callback clicked;
+
+    accessible-role: button;
+    accessible-label: root.hotkey == "" ? "Asignar atajo" : "Cambiar atajo " + root.hotkey;
+    accessible-action-default => { root.clicked(); }
+
+    height: 26px;
+    min-width: text.min-width + 20px;
+    border-radius: 13px;
+    border-width: scope.has-focus || root.hotkey == "" ? 1px : 0px;
+    border-color: scope.has-focus ? Theme.mid-gray : Theme.hairline;
+    background: root.capturing ? Theme.ink-soft
+        : touch.has-hover ? Theme.hairline
+        : root.hotkey == "" ? transparent : root.base;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (!root.capturing && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    text := Text {
+        text: root.capturing ? "Pulsa las teclas…" : root.hotkey == "" ? "Sin atajo" : root.hotkey;
+        color: root.capturing ? Theme.surface-alt
+            : root.rejected ? Theme.ember
+            : root.hotkey == "" ? Theme.mid-gray : Theme.ink-soft;
+        font-size: 12px;
+        font-weight: 500;
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.paper;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-blur: 3px;
+    drop-shadow-color: #0000001a;
+}
