@@ -33,6 +33,8 @@ export global Backend {
     in-out property <float> mic-volume;
     in-out property <float> monitor-volume;
     in-out property <bool> monitor;
+    in-out property <bool> protect-mic;
+    in-out property <float> mic-level;
 
     in property <string> stop-hotkey;
     in property <bool> stop-hotkey-rejected;
@@ -49,6 +51,8 @@ export global Backend {
     callback set-mic-volume(float);
     callback set-monitor-volume(float);
     callback set-monitor(bool);
+    callback set-protect-mic(bool);
+    callback set-mic-level(float);
     callback refresh-mics();
     callback set-mic(string);
     callback start-capture(string);
@@ -289,6 +293,38 @@ component Sidebar inherits Rectangle {
                 font-size: 12px;
                 color: Theme.ember;
                 wrap: word-wrap;
+            }
+        }
+
+        if Backend.filter: VerticalLayout {
+            spacing: 16px;
+            alignment: start;
+            Caption { text: "TU MICRÓFONO"; }
+            HorizontalLayout {
+                Label {
+                    text: "Proteger el volumen";
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        label: "Impedir que otras apps cambien el volumen del micrófono";
+                        checked: Backend.protect-mic;
+                        toggled => {
+                            Backend.protect-mic = !Backend.protect-mic;
+                            Backend.set-protect-mic(Backend.protect-mic);
+                        }
+                    }
+                }
+            }
+            VolumeControl {
+                label: "Mantener en";
+                value: Backend.mic-level;
+                enabled: Backend.protect-mic;
+                changed(value) => {
+                    Backend.mic-level = value;
+                    Backend.set-mic-level(value);
+                }
             }
         }
 

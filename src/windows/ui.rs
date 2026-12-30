@@ -58,6 +58,8 @@ pub fn run() -> Result<(), String> {
     backend.set_mic_volume(settings.mic_volume.into());
     backend.set_monitor_volume(settings.monitor_volume.into());
     backend.set_monitor(settings.monitor);
+    backend.set_protect_mic(settings.protect_mic);
+    backend.set_mic_level(settings.mic_level.into());
     if damaged {
         backend
             .set_notice("Los ajustes estaban dañados. Empiezo de cero y guardé una copia.".into());
@@ -186,6 +188,8 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_set_mic_volume, (volume) => Event::MicVolume(volume));
     forward!(on_set_monitor_volume, (volume) => Event::MonitorVolume(volume));
     forward!(on_set_monitor, (on) => Event::Monitor(on));
+    forward!(on_set_protect_mic, (on) => Event::ProtectMic(on));
+    forward!(on_set_mic_level, (level) => Event::MicLevel(level));
     forward!(on_refresh_mics, () => Event::RefreshMics);
     forward!(on_set_mic, (name) => Event::Mic(name.into()));
     forward!(on_start_capture, (id) => Event::StartCapture(target(id)));

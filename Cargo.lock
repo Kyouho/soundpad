@@ -4309,7 +4309,7 @@ dependencies = [
 
 [[package]]
 name = "soundpad"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "cpal",
  "filtro",
@@ -4325,6 +4325,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "windows",
+ "windows-core",
  "windows-sys 0.101.0",
  "winresource",
 ]

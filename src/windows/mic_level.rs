@@ -1,29 +1,35 @@
-//! Cuida el volumen del micrófono de Windows mientras suenan sonidos.
+//! Mantiene el volumen del micrófono de Windows en el nivel elegido.
 //!
-//! WhatsApp y otros programas lo bajan solos al oír algo fuerte y luego no lo
-//! suben, así que la voz se queda baja.
+//! WhatsApp y otros programas lo cambian solos según lo fuerte que oyen, y la
+//! voz se queda baja. Windows avisa de cada cambio, así que no hay que vigilar.
 
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Sender;
 
-use windows::Win32::{
-    Media::Audio::{
-        Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture,
-        eConsole,
+use windows::{
+    Win32::{
+        Media::Audio::{
+            AUDIO_VOLUME_NOTIFICATION_DATA,
+            Endpoints::{
+                IAudioEndpointVolume, IAudioEndpointVolumeCallback,
+                IAudioEndpointVolumeCallback_Impl,
+            },
+            IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole,
+        },
+        System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
     },
-    System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+    core::{GUID, Result, implement},
 };
 
-/// Cada cuánto se mira. Solo ocurre mientras se cuida.
-pub const CHECK: Duration = Duration::from_millis(250);
-/// Lo que se sigue cuidando después del último sonido.
-const AFTER: Duration = Duration::from_secs(10);
-/// Diferencia que no se oye y que Windows introduce al redondear.
-const TOLERANCE: f32 = 0.01;
+use super::app::Event;
+
+/// Marca nuestros propios cambios, para no responder a ellos.
+const OURS: GUID = GUID::from_u128(0x5E0C7F0E_9D1B_4C57_8A0E_3B1B7E64C2D1);
+/// Diferencia que introduce Windows al redondear.
+const TOLERANCE: f32 = 0.005;
 
 pub struct MicLevel {
     volume: IAudioEndpointVolume,
-    level: f32,
-    until: Instant,
+    callback: IAudioEndpointVolumeCallback,
 }
 
 // SAFETY: el objeto se crea en el apartamento multihilo de COM, que permite
@@ -31,8 +37,9 @@ pub struct MicLevel {
 unsafe impl Send for MicLevel {}
 
 impl MicLevel {
-    /// Recuerda el volumen actual del micrófono predeterminado.
-    pub fn watch(sound_end: Instant) -> windows::core::Result<Self> {
+    /// Envía `Event::MicLevelChanged` cuando otro programa cambia el volumen del
+    /// micrófono predeterminado.
+    pub fn watch(events: Sender<Event>) -> Result<Self> {
         // SAFETY: llamadas COM normales; si el hilo ya usa COM, basta con eso.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -41,38 +48,42 @@ impl MicLevel {
             let volume: IAudioEndpointVolume = devices
                 .GetDefaultAudioEndpoint(eCapture, eConsole)?
                 .Activate(CLSCTX_ALL, None)?;
-            let level = volume.GetMasterVolumeLevelScalar()?;
-            Ok(Self {
-                volume,
-                level,
-                until: sound_end + AFTER,
-            })
+            let callback = Callback { events }.into();
+            volume.RegisterControlChangeNotify(&callback)?;
+            Ok(Self { volume, callback })
         }
     }
 
-    pub fn extend(&mut self, sound_end: Instant) {
-        self.until = self.until.max(sound_end + AFTER);
-    }
-
-    /// Los sonidos se detuvieron antes de acabar.
-    pub fn stopped(&mut self) {
-        self.until = Instant::now() + AFTER;
-    }
-
-    /// Repone el volumen si alguien lo bajó. Devuelve si hay que seguir.
-    pub fn check(&mut self) -> bool {
+    pub fn set(&self, percent: u8) -> Result<()> {
+        let level = percent.min(100) as f32 / 100.0;
         // SAFETY: `volume` sigue vivo; si el micrófono se desconectó, da error.
-        let now = unsafe { self.volume.GetMasterVolumeLevelScalar() };
-        let Ok(now) = now else { return false };
-        if now > self.level {
-            // Subirlo solo lo hace la persona.
-            self.level = now;
-        } else if now < self.level - TOLERANCE {
-            let _ = unsafe {
-                self.volume
-                    .SetMasterVolumeLevelScalar(self.level, std::ptr::null())
-            };
+        unsafe {
+            if (self.volume.GetMasterVolumeLevelScalar()? - level).abs() > TOLERANCE {
+                self.volume.SetMasterVolumeLevelScalar(level, &OURS)?;
+            }
         }
-        Instant::now() < self.until
+        Ok(())
+    }
+}
+
+impl Drop for MicLevel {
+    fn drop(&mut self) {
+        // SAFETY: es el mismo aviso que se registró.
+        let _ = unsafe { self.volume.UnregisterControlChangeNotify(&self.callback) };
+    }
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct Callback {
+    events: Sender<Event>,
+}
+
+impl IAudioEndpointVolumeCallback_Impl for Callback_Impl {
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        // SAFETY: Windows entrega datos válidos durante la llamada.
+        if unsafe { data.as_ref() }.is_some_and(|data| data.guidEventContext != OURS) {
+            let _ = self.events.send(Event::MicLevelChanged);
+        }
+        Ok(())
     }
 }

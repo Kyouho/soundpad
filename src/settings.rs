@@ -13,6 +13,10 @@ const FILE: &str = "config.json";
 pub struct Settings {
     /// Nombre del micrófono elegido; sin valor se usa el predeterminado.
     pub mic: Option<String>,
+    /// Mantener el micrófono de Windows en `mic_level`, aunque otro programa lo
+    /// cambie. Solo con el filtro.
+    pub protect_mic: bool,
+    pub mic_level: u8,
     /// Volúmenes en porcentaje.
     pub volume: u8,
     pub mic_volume: u16,
@@ -35,6 +39,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mic: None,
+            protect_mic: false,
+            mic_level: 80,
             volume: 80,
             mic_volume: 100,
             monitor: true,

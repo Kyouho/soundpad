@@ -17,7 +17,7 @@ use soundpad_core::{
 use super::{
     engine::{self, Engine, StartError},
     hotkeys::Hotkeys,
-    mic_level::{self, MicLevel},
+    mic_level::MicLevel,
 };
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -35,6 +35,10 @@ pub enum Event {
     MicVolume(f32),
     MonitorVolume(f32),
     Monitor(bool),
+    ProtectMic(bool),
+    MicLevel(f32),
+    /// Otro programa cambió el volumen del micrófono en Windows.
+    MicLevelChanged,
     RefreshMics,
     Mic(String),
     StartCapture(Target),
@@ -100,7 +104,7 @@ pub struct App<S> {
     engine: Option<Engine>,
     /// Cuándo termina cada sonido que está sonando.
     playing: HashMap<String, Instant>,
-    /// Presente mientras se cuida el volumen del micrófono.
+    /// Presente mientras se protege el volumen del micrófono.
     mic_level: Option<MicLevel>,
     problem: Option<StartError>,
     unsaved: bool,
@@ -130,6 +134,7 @@ impl<S: Screen> App<S> {
     pub fn run(mut self, incoming: Receiver<Event>) {
         self.register_hotkeys();
         self.connect();
+        self.hold_mic_level();
         self.show();
         loop {
             // Con todo conectado y guardado, duerme hasta el próximo evento.
@@ -137,7 +142,7 @@ impl<S: Screen> App<S> {
             let wait = [
                 self.unsaved.then_some(SAVE_DELAY),
                 self.engine.is_none().then_some(RETRY),
-                self.mic_level.is_some().then_some(mic_level::CHECK),
+                self.mic_level_pending().then_some(RETRY),
                 self.playing.values().min().map(|end| *end - now),
             ];
             let event = match wait.into_iter().flatten().min() {
@@ -145,9 +150,6 @@ impl<S: Screen> App<S> {
                 None => incoming.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             self.drop_finished();
-            if self.mic_level.as_mut().is_some_and(|level| !level.check()) {
-                self.mic_level = None;
-            }
             match event {
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(event) => {
@@ -163,14 +165,14 @@ impl<S: Screen> App<S> {
                         self.connect();
                         self.show();
                     }
+                    if self.mic_level_pending() {
+                        self.hold_mic_level();
+                    }
                 }
             }
         }
         if self.unsaved {
             self.save();
-        }
-        if let Some(level) = &mut self.mic_level {
-            level.check();
         }
     }
 
@@ -208,6 +210,17 @@ impl<S: Screen> App<S> {
                 self.unsaved = true;
                 self.refresh_monitor();
             }
+            Event::ProtectMic(on) => {
+                self.library.settings.protect_mic = on;
+                self.unsaved = true;
+                self.hold_mic_level();
+            }
+            Event::MicLevel(level) => {
+                self.library.settings.mic_level = (level as u8).min(100);
+                self.unsaved = true;
+                self.hold_mic_level();
+            }
+            Event::MicLevelChanged => self.hold_mic_level(),
             Event::RefreshMics => self.screen.mics(engine::mic_names()),
             Event::Mic(name) => {
                 self.library.settings.mic = Some(name);
@@ -281,6 +294,35 @@ impl<S: Screen> App<S> {
         }
     }
 
+    /// Falta conectar con el volumen del micrófono, por ejemplo tras reiniciarse
+    /// el audio de Windows.
+    fn mic_level_pending(&self) -> bool {
+        self.library.settings.protect_mic && self.uses_filter() && self.mic_level.is_none()
+    }
+
+    /// Con VB-CABLE los programas no usan el micrófono real.
+    fn uses_filter(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.mic_name.is_none())
+    }
+
+    fn hold_mic_level(&mut self) {
+        if !self.library.settings.protect_mic || !self.uses_filter() {
+            self.mic_level = None;
+            return;
+        }
+        if self.mic_level.is_none() {
+            self.mic_level = MicLevel::watch(self.events.clone()).ok();
+        }
+        let percent = self.library.settings.mic_level;
+        if self
+            .mic_level
+            .as_ref()
+            .is_some_and(|l| l.set(percent).is_err())
+        {
+            self.mic_level = None;
+        }
+    }
+
     fn play(&mut self, id: &str) -> Result<(), String> {
         let index = self.index(id)?;
         let Some(engine) = &mut self.engine else {
@@ -291,13 +333,6 @@ impl<S: Screen> App<S> {
             engine.refresh_monitor(&self.library.settings);
         }
         let end = Instant::now() + sound.duration();
-        // Con VB-CABLE los programas no ven el micrófono real.
-        if engine.mic_name.is_none() {
-            match &mut self.mic_level {
-                Some(level) => level.extend(end),
-                None => self.mic_level = MicLevel::watch(end).ok(),
-            }
-        }
         let mut hasher = DefaultHasher::new();
         id.hash(&mut hasher);
         engine.play(hasher.finish(), sound, gain);
@@ -310,9 +345,6 @@ impl<S: Screen> App<S> {
     fn stop(&mut self) {
         if let Some(engine) = &mut self.engine {
             engine.stop_all();
-        }
-        if let Some(level) = &mut self.mic_level {
-            level.stopped();
         }
         self.set_playing(HashMap::new());
     }
@@ -444,7 +476,7 @@ impl<S: Screen> App<S> {
                 .map(sentence)
                 .unwrap_or_default(),
             mic: engine.and_then(|e| e.mic_name.clone()).unwrap_or_default(),
-            filter: engine.is_some_and(|e| e.mic_name.is_none()),
+            filter: self.uses_filter(),
             stop_hotkey: text(settings.stop_hotkey),
             stop_hotkey_rejected: rejected(Target::Stop),
             capturing: self.capturing.clone(),
