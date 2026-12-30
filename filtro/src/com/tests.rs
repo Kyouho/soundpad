@@ -99,14 +99,18 @@ unsafe fn vtbl<T>(object: This) -> &'static T {
 fn factory() -> This {
     let mut factory = null_mut();
     assert_eq!(
-        unsafe { class_object(&CLSID, &ICLASS_FACTORY, &mut factory) },
+        unsafe { class_object(&CLSID_STREAM, &ICLASS_FACTORY, &mut factory) },
         S_OK
     );
     factory
 }
 
+/// La cuenta de objetos es de todo el proceso: las pruebas van de una en una.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 #[test]
 fn works_like_the_audio_service_expects() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let factory = factory();
         let mut outer = Outer {
@@ -154,7 +158,7 @@ fn works_like_the_audio_service_expects() {
             (vtbl::<ApoVtbl>(apo).registration)(apo, &mut properties),
             S_OK
         );
-        assert_eq!((*properties).clsid, CLSID);
+        assert_eq!((*properties).clsid, CLSID_STREAM);
         let (mut list, mut count) = (null_mut(), 9);
         assert_eq!(
             (vtbl::<EffectsVtbl>(effects).list)(effects, &mut list, &mut count, null_mut()),
@@ -243,5 +247,49 @@ fn works_like_the_audio_service_expects() {
         assert_eq!(outer.references.load(SeqCst), 1);
         assert_eq!(own_release(inner), 0);
         assert_eq!(can_unload(), S_OK);
+    }
+}
+
+/// Cada hueco actúa en sus modos y nunca los dos a la vez.
+#[test]
+fn only_one_slot_is_active_per_mode() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for (clsid, raw, active) in [
+        (CLSID_STREAM, false, true),
+        (CLSID_STREAM, true, false),
+        (CLSID_MODE, false, false),
+        (CLSID_MODE, true, true),
+    ] {
+        unsafe {
+            let (mut factory, mut own) = (null_mut(), null_mut());
+            assert_eq!(class_object(&clsid, &ICLASS_FACTORY, &mut factory), S_OK);
+            let create = vtbl::<FactoryVtbl>(factory).create;
+            assert_eq!(create(factory, null_mut(), &IUNKNOWN, &mut own), S_OK);
+            let filter = &*own.cast::<Filter>();
+            let apo = own.byte_add(offset_of!(Filter, apo));
+            let configuration = own.byte_add(offset_of!(Filter, configuration));
+
+            let mut data = [0u8; 88];
+            if raw {
+                data[64..80].copy_from_slice(&std::mem::transmute::<Guid, [u8; 16]>(RAW));
+            }
+            assert_eq!((APO.initialize)(apo, 88, data.as_ptr()), S_OK);
+            let mut stereo = media(2, 48_000.0, IEEE_FLOAT);
+            let good = Descriptor {
+                kind: 0,
+                buffer: 0,
+                max_frames: 480,
+                format: this(&mut stereo),
+                signature: 0,
+            };
+            let good = &raw const good;
+            assert_eq!(
+                (CONFIGURATION.lock)(configuration, 1, &good, 1, &good),
+                S_OK
+            );
+            assert_eq!(state(filter).as_ref().unwrap().processor.is_some(), active);
+            assert_eq!((CONFIGURATION.unlock)(configuration), S_OK);
+            own_release(own);
+        }
     }
 }

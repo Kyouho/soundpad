@@ -15,9 +15,8 @@ pub struct Processor<'a> {
     link: LinkReader<'a>,
     writer: MicWriter,
     reader: MicReader,
-    rate: u32,
     channels: usize,
-    gain: f32,
+    playing: bool,
     block: [f32; BLOCK],
 }
 
@@ -28,11 +27,15 @@ impl<'a> Processor<'a> {
             link: LinkReader::new(link),
             writer,
             reader,
-            rate,
             channels: channels.max(1),
-            gain: 1.0,
+            playing: false,
             block: [0.0; BLOCK],
         }
+    }
+
+    /// El último bloque llevaba sonidos.
+    pub fn is_playing(&self) -> bool {
+        self.playing
     }
 
     /// Procesa `frames` tramas intercaladas. Devuelve si la salida tiene señal
@@ -50,34 +53,25 @@ impl<'a> Processor<'a> {
     ) -> bool {
         let writer = &mut self.writer;
         self.link.poll(MAX_PENDING, |samples| writer.write(samples));
-        let target = self.link.voice_gain(frames as u32, self.rate);
 
-        let playing = self.link.is_active() || self.reader.can_fill(frames);
-        if !playing {
+        self.playing = self.link.is_active() || self.reader.can_fill(frames);
+        if !self.playing {
             self.reader.reset();
             if silent {
                 return false;
             }
-            if target == 1.0 && self.gain == 1.0 {
-                if !std::ptr::eq(input, output) {
-                    unsafe { std::ptr::copy(input, output, frames * self.channels) };
-                }
-                return true;
+            if !std::ptr::eq(input, output) {
+                unsafe { std::ptr::copy(input, output, frames * self.channels) };
             }
+            return true;
         }
 
-        let slope = (target - self.gain) / frames.max(1) as f32;
         let mut done = 0;
         while done < frames {
             let len = BLOCK.min(frames - done);
             let sounds = &mut self.block[..len];
-            if playing {
-                self.reader.read(sounds);
-            } else {
-                sounds.fill(0.0);
-            }
+            self.reader.read(sounds);
             for (i, sound) in sounds.iter().enumerate() {
-                let gain = self.gain + slope * (done + i + 1) as f32;
                 for channel in 0..self.channels {
                     let at = (done + i) * self.channels + channel;
                     let voice = if silent {
@@ -85,12 +79,11 @@ impl<'a> Processor<'a> {
                     } else {
                         unsafe { *input.add(at) }
                     };
-                    unsafe { *output.add(at) = soft_limit(voice * gain + sound) };
+                    unsafe { *output.add(at) = soft_limit(voice + sound) };
                 }
             }
             done += len;
         }
-        self.gain = target;
         true
     }
 }
@@ -139,7 +132,6 @@ mod tests {
             let block = rate as usize / 100;
             let mut heard = Vec::new();
             for step in 0..200usize {
-                link.beat();
                 if step == 20 {
                     link.set_active(true);
                 }
@@ -204,17 +196,5 @@ mod tests {
             run(processor, &mut buffer, 1, false);
             assert!((buffer[959] - 0.5).abs() < 1e-3);
         }
-    }
-
-    #[test]
-    fn voice_volume_changes_smoothly() {
-        let link = link();
-        let mut processor = Processor::new(&link, 48_000, 1);
-        link.beat();
-        link.set_voice_gain(2.0);
-        let mut buffer = [0.2; 480];
-        run(&mut processor, &mut buffer, 1, false);
-        assert!(buffer.windows(2).all(|w| (w[1] - w[0]).abs() < 0.001));
-        assert!((buffer[479] - 0.4).abs() < 1e-3);
     }
 }

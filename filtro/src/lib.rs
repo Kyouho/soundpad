@@ -8,7 +8,7 @@ mod processor;
 #[cfg(windows)]
 pub mod shared;
 
-pub use com::{CLSID_TEXT, class_object};
+pub use com::class_object;
 pub use processor::Processor;
 
 #[cfg(windows)]

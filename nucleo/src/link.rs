@@ -15,17 +15,12 @@ pub const RATE: u32 = 48_000;
 /// Algo más de un segundo de audio.
 const FRAMES: usize = 1 << 16;
 const MAGIC: u32 = u32::from_le_bytes(*b"SPAD");
-pub const MAX_VOICE_GAIN: f32 = 3.0;
 
 #[repr(C, align(64))]
 pub struct Link {
     magic: AtomicU32,
     /// Distinto de cero mientras llegan sonidos.
     active: AtomicU32,
-    /// Volumen de la voz, en bits de `f32`.
-    voice_gain: AtomicU32,
-    /// Cambia varias veces por segundo mientras el soundpad vive.
-    beat: AtomicU32,
     /// Muestras escritas desde siempre.
     written: AtomicU64,
     ring: [AtomicU32; FRAMES],
@@ -44,7 +39,6 @@ impl Link {
     /// Solo puede haber un soundpad escribiendo.
     pub fn open(&self) {
         self.active.store(0, Relaxed);
-        self.set_voice_gain(1.0);
         self.magic.store(MAGIC, Release);
     }
 
@@ -60,23 +54,12 @@ impl Link {
     pub fn set_active(&self, active: bool) {
         self.active.store(active.into(), Release);
     }
-
-    pub fn set_voice_gain(&self, gain: f32) {
-        self.voice_gain.store(gain.to_bits(), Relaxed);
-    }
-
-    pub fn beat(&self) {
-        self.beat.fetch_add(1, Relaxed);
-    }
 }
 
 /// Lado del filtro. No reserva memoria ni bloquea.
 pub struct LinkReader<'a> {
     link: &'a Link,
     position: u64,
-    beat: u32,
-    /// Muestras de salida desde el último latido.
-    since_beat: u32,
 }
 
 impl<'a> LinkReader<'a> {
@@ -84,8 +67,6 @@ impl<'a> LinkReader<'a> {
         Self {
             link,
             position: link.written.load(Acquire),
-            beat: link.beat.load(Relaxed),
-            since_beat: u32::MAX,
         }
     }
 
@@ -115,27 +96,6 @@ impl<'a> LinkReader<'a> {
             }
             sink(&block[..len]);
             done += len;
-        }
-    }
-
-    /// Volumen de la voz. Sin el soundpad abierto es siempre 1: si se cierra de
-    /// golpe, el micrófono sigue como siempre.
-    pub fn voice_gain(&mut self, frames: u32, rate: u32) -> f32 {
-        let beat = self.link.beat.load(Relaxed);
-        if beat != self.beat {
-            self.beat = beat;
-            self.since_beat = 0;
-        } else {
-            self.since_beat = self.since_beat.saturating_add(frames);
-        }
-        if self.since_beat > rate.saturating_mul(2) || self.link.magic.load(Acquire) != MAGIC {
-            return 1.0;
-        }
-        let gain = f32::from_bits(self.link.voice_gain.load(Relaxed));
-        if gain.is_finite() {
-            gain.clamp(0.0, MAX_VOICE_GAIN)
-        } else {
-            1.0
         }
     }
 }
@@ -194,24 +154,5 @@ pub(crate) mod tests {
         assert!(read(&mut reader, 100).is_empty());
         link.write(&[0.5; 10]);
         assert_eq!(read(&mut reader, 100), [0.5; 10]);
-        link.open();
-        link.beat();
-        link.set_voice_gain(f32::NAN);
-        assert_eq!(reader.voice_gain(480, 48_000), 1.0);
-        link.set_voice_gain(1e9);
-        assert_eq!(reader.voice_gain(480, 48_000), MAX_VOICE_GAIN);
-    }
-
-    #[test]
-    fn voice_returns_to_normal_when_the_soundpad_dies() {
-        let link = link();
-        link.open();
-        link.set_voice_gain(0.0);
-        let mut reader = LinkReader::new(&link);
-        assert_eq!(reader.voice_gain(480, 48_000), 1.0);
-        link.beat();
-        assert_eq!(reader.voice_gain(480, 48_000), 0.0);
-        assert_eq!(reader.voice_gain(48_000, 48_000), 0.0);
-        assert_eq!(reader.voice_gain(48_001, 48_000), 1.0);
     }
 }

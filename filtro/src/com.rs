@@ -12,7 +12,7 @@ use std::{
     ptr::null_mut,
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU32, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
     },
 };
 
@@ -33,9 +33,13 @@ const fn guid(value: u128) -> Guid {
     )
 }
 
-/// Identifica este filtro en el registro de Windows.
-pub const CLSID_TEXT: &str = "{7C0B5E52-3D0C-4E1B-9A57-5B6F2D1E8A34}";
-const CLSID: Guid = guid(0x7C0B5E52_3D0C_4E1B_9A57_5B6F2D1E8A34);
+/// Filtro por programa, en el hueco de efectos de flujo. Windows no lo usa con
+/// los programas que piden el micrófono sin procesar.
+const CLSID_STREAM: Guid = guid(0x7C0B5E52_3D0C_4E1B_9A57_5B6F2D1E8A34);
+/// El mismo filtro, en la lista de efectos de modo. Solo actúa en el modo sin
+/// procesar, para que ningún programa oiga los sonidos dos veces.
+const CLSID_MODE: Guid = guid(0x7C0B5E52_3D0C_4E1B_9A57_5B6F2D1E8A35);
+const RAW: Guid = guid(0x9E90EA20_B493_4FD1_A1A8_7E1361A956CF);
 
 const IUNKNOWN: Guid = guid(0x00000000_0000_0000_C000_000000000046);
 const ICLASS_FACTORY: Guid = guid(0x00000001_0000_0000_C000_000000000046);
@@ -179,9 +183,11 @@ struct Filter {
     rt: *const RtVtbl,
     configuration: *const ConfigurationVtbl,
     effects: *const EffectsVtbl,
+    clsid: Guid,
     outer: This,
     references: AtomicU32,
     channels: AtomicU32,
+    raw: AtomicBool,
     /// Solo lo tocan el bloqueo y el desbloqueo, que nunca coinciden con el
     /// proceso de audio: el hilo de audio no espera aquí.
     state: Mutex<Option<State>>,
@@ -190,6 +196,9 @@ struct Filter {
 struct State {
     channels: usize,
     processor: Option<Processor<'static>>,
+    /// Bloques procesados y cuántos llevaban sonidos, para el diagnóstico.
+    blocks: u64,
+    sounded: u64,
 }
 
 static OBJECTS: AtomicU32 = AtomicU32::new(0);
@@ -322,7 +331,7 @@ unsafe extern "system" fn latency(_: This, time: *mut i64) -> i32 {
     S_OK
 }
 
-unsafe extern "system" fn registration(_: This, out: *mut *mut Registration) -> i32 {
+unsafe extern "system" fn registration(this: This, out: *mut *mut Registration) -> i32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -337,7 +346,7 @@ unsafe extern "system" fn registration(_: This, out: *mut *mut Registration) -> 
     }
     unsafe {
         memory.write(Registration {
-            clsid: CLSID,
+            clsid: filter!(this, apo).clsid,
             flags: FLAGS,
             name,
             copyright: [0; 256],
@@ -367,8 +376,14 @@ fn allocate(bytes: usize) -> *mut c_void {
         .cast()
 }
 
-unsafe extern "system" fn initialize(_: This, _: u32, _: *const u8) -> i32 {
-    // No necesita nada de lo que Windows ofrece aquí.
+unsafe extern "system" fn initialize(this: This, size: u32, data: *const u8) -> i32 {
+    // Posición del modo dentro de APOInitSystemEffects2.
+    const MODE: usize = 64;
+    let mode = (!data.is_null() && size as usize >= MODE + size_of::<Guid>())
+        .then(|| unsafe { data.add(MODE).cast::<Guid>().read_unaligned() });
+    let filter = filter!(this, apo);
+    filter.raw.store(mode == Some(RAW), SeqCst);
+    note(filter, &format!("inicio, {size} bytes, modo {mode:X?}"));
     S_OK
 }
 
@@ -484,21 +499,59 @@ unsafe extern "system" fn lock(
     }
     let channels = from.channels as usize;
     // Sin enlace con el soundpad, la voz pasa tal cual.
-    let processor =
-        catch_unwind(|| shared_link().map(|link| Processor::new(link, from.rate as u32, channels)));
+    let ours = (filter.clsid == CLSID_MODE) == filter.raw.load(SeqCst);
+    let processor = catch_unwind(|| {
+        let link = shared_link().filter(|_| ours)?;
+        Some(Processor::new(link, from.rate as u32, channels))
+    })
+    .ok()
+    .flatten();
+    let active = processor.is_some();
+    note(
+        filter,
+        &format!(
+            "abierto, {channels} canales, {} Hz, activo {active}",
+            from.rate
+        ),
+    );
     *state = Some(State {
         channels,
-        processor: processor.ok().flatten(),
+        processor,
+        blocks: 0,
+        sounded: 0,
     });
     filter.channels.store(from.channels, SeqCst);
     S_OK
 }
 
 unsafe extern "system" fn unlock(this: This) -> i32 {
-    match state(filter!(this, configuration)).take() {
-        Some(_) => S_OK,
+    let filter = filter!(this, configuration);
+    match state(filter).take() {
+        Some(state) => {
+            note(
+                filter,
+                &format!(
+                    "cerrado, {} bloques, {} con sonidos",
+                    state.blocks, state.sounded
+                ),
+            );
+            S_OK
+        }
         None => APOERR_ALREADY_UNLOCKED,
     }
+}
+
+/// Apunta un paso en el diagnóstico, si el instalador lo activó.
+fn note(filter: &Filter, text: &str) {
+    let slot = if filter.clsid == CLSID_MODE {
+        "modo"
+    } else {
+        "flujo"
+    };
+    #[cfg(windows)]
+    crate::shared::note(&format!("{slot}: {text}"));
+    #[cfg(not(windows))]
+    let _ = (slot, text);
 }
 
 #[cfg(windows)]
@@ -549,6 +602,7 @@ unsafe extern "system" fn process(
             unsafe { std::ptr::copy(from, to, frames * channels) };
         }
     };
+    state.blocks += 1;
     let Some(processor) = &mut state.processor else {
         copy(state.channels);
         return;
@@ -557,7 +611,10 @@ unsafe extern "system" fn process(
         processor.process(from, to, frames, silent)
     }));
     match done {
-        Ok(true) => output.flags = BUFFER_VALID,
+        Ok(true) => {
+            output.flags = BUFFER_VALID;
+            state.sounded += u64::from(processor.is_playing());
+        }
         Ok(false) => output.flags = BUFFER_SILENT,
         // Un error nuestro no debe tumbar el audio de Windows.
         Err(_) => {
@@ -574,12 +631,15 @@ struct FactoryVtbl {
     lock_server: unsafe extern "system" fn(This, i32) -> i32,
 }
 
-#[repr(transparent)]
-struct Factory(*const FactoryVtbl);
-// Es solo un puntero a una tabla constante.
+#[repr(C)]
+struct Factory {
+    vtbl: *const FactoryVtbl,
+    clsid: Guid,
+}
+// Es solo un puntero a una tabla constante y un identificador.
 unsafe impl Sync for Factory {}
 
-static FACTORY: Factory = Factory(&FactoryVtbl {
+static FACTORY: FactoryVtbl = FactoryVtbl {
     base: UnknownVtbl {
         query: factory_query,
         add_ref: always_one,
@@ -587,7 +647,15 @@ static FACTORY: Factory = Factory(&FactoryVtbl {
     },
     create,
     lock_server,
-});
+};
+static STREAM_FACTORY: Factory = Factory {
+    vtbl: &FACTORY,
+    clsid: CLSID_STREAM,
+};
+static MODE_FACTORY: Factory = Factory {
+    vtbl: &FACTORY,
+    clsid: CLSID_MODE,
+};
 
 unsafe extern "system" fn always_one(_: This) -> u32 {
     1
@@ -611,7 +679,7 @@ unsafe extern "system" fn lock_server(_: This, on: i32) -> i32 {
     S_OK
 }
 
-unsafe extern "system" fn create(_: This, outer: This, iid: *const Guid, out: *mut This) -> i32 {
+unsafe extern "system" fn create(this: This, outer: This, iid: *const Guid, out: *mut This) -> i32 {
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
@@ -626,9 +694,11 @@ unsafe extern "system" fn create(_: This, outer: This, iid: *const Guid, out: *m
         rt: &RT,
         configuration: &CONFIGURATION,
         effects: &EFFECTS,
+        clsid: unsafe { (*this.cast::<Factory>()).clsid },
         outer,
         references: AtomicU32::new(1),
         channels: AtomicU32::new(0),
+        raw: AtomicBool::new(false),
         state: Mutex::new(None),
     }));
     OBJECTS.fetch_add(1, SeqCst);
@@ -650,10 +720,12 @@ pub unsafe fn class_object(clsid: *const Guid, iid: *const Guid, out: *mut This)
         return E_POINTER;
     }
     unsafe { *out = null_mut() };
-    if unsafe { clsid.read_unaligned() } != CLSID {
-        return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    unsafe { factory_query((&raw const FACTORY).cast_mut().cast(), iid, out) }
+    let factory = match unsafe { clsid.read_unaligned() } {
+        CLSID_STREAM => &raw const STREAM_FACTORY,
+        CLSID_MODE => &raw const MODE_FACTORY,
+        _ => return CLASS_E_CLASSNOTAVAILABLE,
+    };
+    unsafe { factory_query(factory.cast_mut().cast(), iid, out) }
 }
 
 const _: () = {

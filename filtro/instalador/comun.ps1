@@ -1,18 +1,23 @@
 ﻿# Lo que comparten instalar.ps1 y deshacer.ps1.
 $ErrorActionPreference = 'Stop'
-$Clsid = '{7C0B5E52-3D0C-4E1B-9A57-5B6F2D1E8A34}'
+$ClsidFlujo = '{7C0B5E52-3D0C-4E1B-9A57-5B6F2D1E8A34}'
+$ClsidModo = '{7C0B5E52-3D0C-4E1B-9A57-5B6F2D1E8A35}'
+$Clsids = $ClsidFlujo, $ClsidModo
 $Destino = Join-Path $env:ProgramFiles 'Soundpad'
 $Datos = Join-Path $env:ProgramData 'Soundpad'
 $Enlace = Join-Path $Datos 'enlace.bin'
+$Diagnostico = Join-Path $Datos 'diagnostico.txt'
 $Estado = Join-Path $Destino 'estado.json'
 $Acceso = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Quitar filtro del soundpad.lnk'
 $Audio = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio'
-$ClaveClsid = "SOFTWARE\Classes\CLSID\$Clsid"
-$ClaveApo = "SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$Clsid"
-# PKEY_CompositeFX_ModeEffectClsid: la lista de filtros que Windows aplica en
-# orden, también a las apps que piden el micrófono sin procesar. Los filtros
-# propios de cada app (el hueco de al lado) no se aplican a esas.
-$ValorFiltros = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14'
+$RaizClsid = 'SOFTWARE\Classes\CLSID'
+$RaizApo = 'SOFTWARE\Classes\AudioEngine\AudioProcessingObjects'
+# Efectos de flujo (uno por programa) y los modos en que se usan. Windows no los
+# aplica a los programas que piden el micrófono sin procesar.
+$ValorFlujo = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13'
+$ValorModosFlujo = '{d3993a3f-99c2-4402-b5ec-a92a0367664b},5'
+# Lista de efectos de modo, compartida con los del fabricante.
+$ValorModo = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14'
 $HKLM = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 
 function Test-Administrador {
@@ -27,10 +32,24 @@ function Open-Valores([string]$ruta) {
     $HKLM.OpenSubKey($ruta, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $permisos)
 }
 
+# Pone una lista de filtros, o borra el valor si queda vacía.
+function Set-Lista($clave, [string]$valor, [string[]]$lista) {
+    if ($lista.Count) { $clave.SetValue($valor, $lista, 'MultiString') }
+    else { $clave.DeleteValue($valor, $false) }
+}
+
 function Restart-Audio {
+    $antes = @(Get-Service | Where-Object Status -eq 'Running').Name
     # Reinicia también Windows Audio, que depende de este servicio.
     Restart-Service AudioEndpointBuilder -Force
     Start-Service Audiosrv
     (Get-Service Audiosrv).WaitForStatus('Running', '00:00:20')
     Start-Sleep -Seconds 3
+    # Algún servicio del fabricante puede caerse con el reinicio.
+    foreach ($servicio in Get-Service -Name $antes -ErrorAction SilentlyContinue) {
+        if ($servicio.Status -eq 'Stopped' -and $servicio.StartType -eq 'Automatic') {
+            Write-Host "Vuelvo a iniciar $($servicio.Name)"
+            Start-Service $servicio.Name -ErrorAction Continue
+        }
+    }
 }

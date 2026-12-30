@@ -6,7 +6,7 @@
 use std::{
     ffi::OsStr,
     fs::{File, OpenOptions},
-    io,
+    io::{self, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::PathBuf,
     ptr::null,
@@ -28,6 +28,17 @@ pub fn path() -> PathBuf {
     let base =
         std::env::var_os("ProgramData").unwrap_or_else(|| OsStr::new(r"C:\ProgramData").into());
     PathBuf::from(base).join("Soundpad").join("enlace.bin")
+}
+
+/// Añade una línea al diagnóstico. No hace nada si el archivo no existe: lo crea
+/// el instalador mientras prueba. No debe llamarse desde el hilo de audio.
+pub(crate) fn note(line: &str) {
+    if let Ok(mut file) = OpenOptions::new()
+        .append(true)
+        .open(path().with_file_name("diagnostico.txt"))
+    {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 /// Vista del archivo. Nunca se cierra: dura lo que el proceso.
