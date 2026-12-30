@@ -28,7 +28,7 @@ mod app {
         traits::{DeviceTrait, HostTrait, StreamTrait},
     };
     use soundpad::{
-        mic,
+        cable, mic,
         mixer::{Command, Mixer},
         sound,
     };
@@ -39,12 +39,12 @@ mod app {
         println!("Soundpad: prueba de audio\n");
         let host = cpal::default_host();
 
-        let output = host
-            .output_devices()?
-            .map(|d| (name(&d), d))
-            .find(|(name, _)| name.to_lowercase().starts_with("cable input"));
+        let mut outputs: Vec<(String, Device)> =
+            host.output_devices()?.map(|d| (name(&d), d)).collect();
+        let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
+        let output = cable::find_input(&names).map(|i| outputs.swap_remove(i));
         let Some((output_name, output)) = output else {
-            return Err("no encontré \"CABLE Input\". Instala VB-CABLE desde \
+            return Err("no encontré VB-CABLE. Instálalo desde \
                 https://vb-audio.com/Cable/, reinicia el PC y vuelve a abrir la prueba."
                 .into());
         };
