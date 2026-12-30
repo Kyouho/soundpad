@@ -10,7 +10,7 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-pub const EXTENSIONS: [&str; 6] = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
+pub const EXTENSIONS: [&str; 7] = ["mp3", "mpeg", "wav", "ogg", "flac", "m4a", "aac"];
 const MAX_SECONDS: usize = 5 * 60;
 
 /// Sonido en memoria: mono de 16 bits, a su frecuencia original.

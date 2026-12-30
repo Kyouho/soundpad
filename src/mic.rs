@@ -18,6 +18,8 @@ use std::{
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::resample::{Kernel, TAPS};
+
 const TARGET_MS: u32 = 30;
 const TARGET_STEP_MS: u32 = 10;
 const TARGET_LIMIT_MS: u32 = 100;
@@ -62,6 +64,7 @@ impl Stats {
 pub struct MicWriter {
     tx: Producer<f32>,
     channels: usize,
+    picker: ChannelPicker,
     last_write: Option<Instant>,
     stats: Arc<Stats>,
 }
@@ -74,14 +77,42 @@ impl MicWriter {
             let gap = (now - last).as_micros().min(u32::MAX as u128) as u32;
             self.stats.max_gap_us.fetch_max(gap, Relaxed);
         }
+        self.picker.update(data, self.channels);
         let mut peak = 0.0f32;
         for frame in data.chunks_exact(self.channels) {
-            let sample = frame.iter().sum::<f32>() / self.channels as f32;
+            let sample = frame[self.picker.current];
             peak = peak.max(sample.abs());
             // Si está lleno, la salida se detuvo; MicReader se pondrá al día.
             let _ = self.tx.push(sample);
         }
         self.stats.record_peak(peak);
+    }
+}
+
+/// Elige el canal con más señal. Promediarlos estropea la voz: muchos micrófonos
+/// dejan un canal vacío, y en los de varias cápsulas se cancelan parte de los tonos.
+struct ChannelPicker {
+    current: usize,
+    energy: [f32; Self::MAX],
+}
+
+impl ChannelPicker {
+    const MAX: usize = 8;
+
+    fn update(&mut self, data: &[f32], channels: usize) {
+        for frame in data.chunks_exact(channels) {
+            for (energy, sample) in self.energy.iter_mut().zip(frame) {
+                *energy += (sample * sample - *energy) * 1e-4;
+            }
+        }
+        let used = &self.energy[..channels.min(Self::MAX)];
+        let loudest = (0..used.len())
+            .max_by(|a, b| used[*a].total_cmp(&used[*b]))
+            .unwrap_or(0);
+        // Solo cambia con una diferencia clara, para no saltar de uno a otro.
+        if used[loudest] > used[self.current] * 4.0 && used[loudest] > 1e-7 {
+            self.current = loudest;
+        }
     }
 }
 
@@ -96,8 +127,9 @@ pub struct MicReader {
     tail: f32,
     fill: f64,
     phase: f64,
-    current: f32,
-    next: f32,
+    kernel: Kernel,
+    /// Últimas muestras del micrófono, de la más antigua a la más nueva.
+    history: [f32; TAPS],
     running: bool,
     stats: Arc<Stats>,
 }
@@ -124,6 +156,11 @@ impl MicReader {
                 return;
             }
             self.running = true;
+            // Empieza con el filtro lleno, para no oír su borde.
+            for slot in &mut self.history {
+                *slot = self.rx.pop().unwrap_or(0.0);
+            }
+            available = self.rx.slots();
             self.fill = available as f64;
         }
 
@@ -146,8 +183,8 @@ impl MicReader {
             while self.phase >= 1.0 {
                 match self.rx.pop() {
                     Ok(sample) => {
-                        self.current = self.next;
-                        self.next = sample;
+                        self.history.copy_within(1.., 0);
+                        self.history[TAPS - 1] = sample;
                         self.phase -= 1.0;
                     }
                     Err(_) => {
@@ -157,18 +194,16 @@ impl MicReader {
                     }
                 }
             }
-            let sample = self.current + (self.next - self.current) * self.phase as f32;
             self.gain = (self.gain + fade_step).min(1.0);
-            out[i] = sample * self.gain;
+            self.tail = self.kernel.apply(&self.history, self.phase);
+            out[i] = self.tail * self.gain;
             self.phase += step;
         }
     }
 
     fn underrun(&mut self, played_ms: u64) {
         self.running = false;
-        self.tail = self.next;
-        self.current = 0.0;
-        self.next = 0.0;
+        self.history = [0.0; TAPS];
         self.phase = 0.0;
         self.target_ms = (self.target_ms + TARGET_STEP_MS).min(TARGET_LIMIT_MS);
         self.stats.target_ms.store(self.target_ms, Relaxed);
@@ -196,6 +231,10 @@ pub fn bridge(in_rate: u32, in_channels: u16, out_rate: u32) -> (MicWriter, MicR
     let writer = MicWriter {
         tx,
         channels: in_channels.max(1) as usize,
+        picker: ChannelPicker {
+            current: 0,
+            energy: [0.0; ChannelPicker::MAX],
+        },
         last_write: None,
         stats: stats.clone(),
     };
@@ -210,8 +249,8 @@ pub fn bridge(in_rate: u32, in_channels: u16, out_rate: u32) -> (MicWriter, MicR
         tail: 0.0,
         fill: 0.0,
         phase: 0.0,
-        current: 0.0,
-        next: 0.0,
+        kernel: Kernel::new(in_rate, out_rate),
+        history: [0.0; TAPS],
         running: false,
         stats: stats.clone(),
     };
@@ -304,6 +343,48 @@ mod tests {
         writer.write(&[0.5; 1_920]);
         reader.read(&mut out);
         assert_eq!(out[479], 0.5);
+    }
+
+    #[test]
+    fn keeps_high_frequencies_while_clocks_drift() {
+        let level = |frequency: f64| {
+            let (mut writer, mut reader, _) = bridge(48_000, 1, 48_000);
+            let (mut written, mut peak) = (0, 0.0f32);
+            let mut out = [0.0f32; 480];
+            for block in 0..2_000 {
+                while written as f64 <= block as f64 * 480.0 * 1.0003 {
+                    let data: Vec<f32> = (written..written + 480)
+                        .map(|i| (TAU * frequency * i as f64 / 48_000.0).sin() as f32 * 0.5)
+                        .collect();
+                    writer.write(&data);
+                    written += 480;
+                }
+                reader.read(&mut out);
+                if block > 1_000 {
+                    // Energía del bloque: cae si algún momento pierde agudos.
+                    let energy = out.iter().map(|s| s * s).sum::<f32>() / 480.0;
+                    peak = peak.max((energy.sqrt() - 0.353_55).abs());
+                }
+            }
+            peak
+        };
+        for frequency in [1_000.0, 8_000.0, 14_000.0] {
+            let deviation = level(frequency);
+            assert!(deviation < 0.01, "{frequency} Hz: {deviation}");
+        }
+    }
+
+    #[test]
+    fn uses_the_channel_with_signal() {
+        for (left, right) in [(0.0, 0.5), (0.5, 0.0), (0.5, -0.5)] {
+            let (mut writer, mut reader, _) = bridge(48_000, 2, 48_000);
+            let mut out = [0.0f32; 480];
+            for _ in 0..50 {
+                writer.write(&[left, right].repeat(480));
+                reader.read(&mut out);
+            }
+            assert!((out[479].abs() - 0.5).abs() < 1e-3, "{left} {right}");
+        }
     }
 
     #[test]

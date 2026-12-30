@@ -146,25 +146,25 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
 
     /// Conecta un aviso de la ventana con el evento que le corresponde.
     macro_rules! forward {
-        ($callback:ident, |$($arg:ident),*| $event:expr) => {{
+        ($callback:ident, ($($arg:ident),*) => $event:expr) => {{
             let events = events.clone();
             backend.$callback(move |$($arg),*| {
                 let _ = events.send($event);
             });
         }};
     }
-    forward!(on_play, |id| Event::Play(id.into()));
-    forward!(on_stop, | | Event::Stop);
-    forward!(on_remove, |id| Event::Remove(id.into()));
-    forward!(on_set_volume, |volume| Event::Volume(volume));
-    forward!(on_set_mic_volume, |volume| Event::MicVolume(volume));
-    forward!(on_set_monitor_volume, |volume| Event::MonitorVolume(volume));
-    forward!(on_set_monitor, |on| Event::Monitor(on));
-    forward!(on_refresh_mics, | | Event::RefreshMics);
-    forward!(on_set_mic, |name| Event::Mic(name.into()));
-    forward!(on_start_capture, |id| Event::StartCapture(target(id)));
-    forward!(on_cancel_capture, | | Event::CancelCapture);
-    forward!(on_clear_hotkey, |id| Event::ClearHotkey(target(id)));
+    forward!(on_play, (id) => Event::Play(id.into()));
+    forward!(on_stop, () => Event::Stop);
+    forward!(on_remove, (id) => Event::Remove(id.into()));
+    forward!(on_set_volume, (volume) => Event::Volume(volume));
+    forward!(on_set_mic_volume, (volume) => Event::MicVolume(volume));
+    forward!(on_set_monitor_volume, (volume) => Event::MonitorVolume(volume));
+    forward!(on_set_monitor, (on) => Event::Monitor(on));
+    forward!(on_refresh_mics, () => Event::RefreshMics);
+    forward!(on_set_mic, (name) => Event::Mic(name.into()));
+    forward!(on_start_capture, (id) => Event::StartCapture(target(id)));
+    forward!(on_cancel_capture, () => Event::CancelCapture);
+    forward!(on_clear_hotkey, (id) => Event::ClearHotkey(target(id)));
 
     let sender = events.clone();
     backend.on_set_sound_volume(move |id, volume| {

@@ -8,7 +8,11 @@ use std::sync::{
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::{mic::MicReader, sound::Sound};
+use crate::{
+    mic::MicReader,
+    resample::{Kernel, TAPS},
+    sound::Sound,
+};
 
 const MAX_VOICES: usize = 32;
 const BLOCK: usize = 256;
@@ -16,12 +20,14 @@ const BLOCK: usize = 256;
 const STOP_FADE_MS: f32 = 10.0;
 
 enum Command {
-    Play(Sound, f32),
+    /// El filtro solo hace falta si la frecuencia es distinta.
+    Play(Sound, f32, Option<Arc<Kernel>>),
     StopAll,
 }
 
 struct Voice {
     sound: Sound,
+    kernel: Option<Arc<Kernel>>,
     pos: f64,
     step: f64,
     gain: f32,
@@ -31,7 +37,6 @@ struct Voice {
 }
 
 impl Voice {
-    /// Interpolación cúbica entre las muestras vecinas.
     fn sample(&self) -> Option<f32> {
         let samples = &self.sound.samples;
         let index = self.pos as usize;
@@ -39,18 +44,13 @@ impl Voice {
             return None;
         }
         let at = |i: usize| samples.get(i).map_or(0.0, |s| *s as f32 / 32_768.0);
-        let b = at(index);
-        let t = (self.pos - index as f64) as f32;
-        if t == 0.0 {
-            return Some(b);
-        }
-        let a = if index == 0 { 0.0 } else { at(index - 1) };
-        let (c, d) = (at(index + 1), at(index + 2));
-        Some(
-            b + 0.5
-                * t
-                * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a))),
-        )
+        let Some(kernel) = &self.kernel else {
+            return Some(at(index));
+        };
+        // Antes del principio `wrapping_sub` da un índice enorme, que es silencio.
+        let first = index.wrapping_sub(TAPS / 2 - 1);
+        let around = std::array::from_fn(|i| at(first.wrapping_add(i)));
+        Some(kernel.apply(&around, self.pos - index as f64))
     }
 }
 
@@ -62,6 +62,9 @@ pub struct MixerHandle {
     /// Copias de los sonidos enviados, para que la memoria nunca se libere en
     /// el hilo de audio.
     in_use: Vec<Sound>,
+    rate: u32,
+    /// Un filtro por cada frecuencia vista. Se conservan siempre.
+    kernels: Vec<(u32, Arc<Kernel>)>,
 }
 
 impl MixerHandle {
@@ -69,7 +72,20 @@ impl MixerHandle {
         self.in_use.retain(|s| Arc::strong_count(s) > 1);
         self.in_use.push(sound.clone());
         // Si la cola está llena, la salida está detenida: el sonido se omite.
-        let _ = self.commands.push(Command::Play(sound, gain));
+        let kernel = self.kernel(sound.rate);
+        let _ = self.commands.push(Command::Play(sound, gain, kernel));
+    }
+
+    fn kernel(&mut self, rate: u32) -> Option<Arc<Kernel>> {
+        if rate == self.rate {
+            return None;
+        }
+        if let Some((_, kernel)) = self.kernels.iter().find(|(r, _)| *r == rate) {
+            return Some(kernel.clone());
+        }
+        let kernel = Arc::new(Kernel::new(rate, self.rate));
+        self.kernels.push((rate, kernel.clone()));
+        Some(kernel)
     }
 
     pub fn stop_all(&mut self) {
@@ -116,6 +132,8 @@ impl Mixer {
             volume: Arc::default(),
             mic_volume: Arc::default(),
             in_use: Vec::new(),
+            rate,
+            kernels: Vec::new(),
         };
         handle.set_volume(volume);
         handle.set_mic_volume(100);
@@ -138,10 +156,11 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         while let Ok(command) = self.commands.pop() {
             match command {
-                Command::Play(sound, gain) if self.voices.len() < MAX_VOICES => {
+                Command::Play(sound, gain, kernel) if self.voices.len() < MAX_VOICES => {
                     self.voices.push(Voice {
                         step: sound.rate as f64 / self.rate as f64,
                         sound,
+                        kernel,
                         pos: 0.0,
                         gain,
                         fade: 1.0,
@@ -281,7 +300,7 @@ mod tests {
 
     #[test]
     fn converts_rate_keeping_pitch_and_duration() {
-        let tone = |i: f64, rate: f64| (std::f64::consts::TAU * 1_000.0 * i / rate).sin() * 0.5;
+        let tone = |i: f64, rate: f64| (std::f64::consts::TAU * 9_000.0 * i / rate).sin() * 0.5;
         let sound = Arc::new(Clip {
             samples: (0..44_100)
                 .map(|i| (tone(i as f64, 44_100.0) * 32_768.0) as i16)
@@ -292,7 +311,7 @@ mod tests {
         handle.play(sound, 1.0);
         let mut out = vec![0.0; 48_100];
         mixer.render(&mut out);
-        for (i, sample) in out.iter().enumerate().take(47_900).skip(10) {
+        for (i, sample) in out.iter().enumerate().take(47_900).skip(30) {
             let expected = tone(i as f64, 48_000.0) as f32;
             assert!((sample - expected).abs() < 2e-3, "muestra {i}");
         }
