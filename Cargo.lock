@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "soundpad"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "hound",
@@ -4307,6 +4307,7 @@ dependencies = [
  "slint-build",
  "symphonia",
  "tempfile",
+ "windows",
  "windows-sys 0.101.0",
  "winresource",
 ]

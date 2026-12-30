@@ -4,7 +4,7 @@ use std::{fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hotkey::Hotkey;
+use crate::{default_mic::Previous, hotkey::Hotkey};
 
 const FILE: &str = "config.json";
 
@@ -13,6 +13,12 @@ const FILE: &str = "config.json";
 pub struct Settings {
     /// Nombre del micrófono elegido; sin valor se usa el predeterminado.
     pub mic: Option<String>,
+    /// Poner CABLE Output como micrófono de Windows mientras está abierto.
+    pub auto_mic: bool,
+    /// Qué micrófonos hay que devolver al cerrar. Se guarda antes de cambiarlos,
+    /// por si el programa o el PC se cierran de golpe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_mics: Option<Previous>,
     /// Volúmenes en porcentaje.
     pub volume: u8,
     pub mic_volume: u16,
@@ -35,6 +41,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mic: None,
+            auto_mic: true,
+            previous_mics: None,
             volume: 80,
             mic_volume: 100,
             monitor: true,

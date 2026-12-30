@@ -31,6 +31,7 @@ export global Backend {
     in-out property <float> mic-volume;
     in-out property <float> monitor-volume;
     in-out property <bool> monitor;
+    in-out property <bool> auto-mic;
 
     in property <string> stop-hotkey;
     in property <bool> stop-hotkey-rejected;
@@ -47,6 +48,7 @@ export global Backend {
     callback set-mic-volume(float);
     callback set-monitor-volume(float);
     callback set-monitor(bool);
+    callback set-auto-mic(bool);
     callback refresh-mics();
     callback set-mic(string);
     callback start-capture(string);
@@ -232,6 +234,23 @@ component Sidebar inherits Rectangle {
             spacing: 8px;
             Caption { text: "MICRÓFONO"; }
             MicPicker { }
+            HorizontalLayout {
+                Label {
+                    text: "Usar en todas las apps";
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        label: "Usar en todas las apps que tengan el micrófono predeterminado";
+                        checked: Backend.auto-mic;
+                        toggled => {
+                            Backend.auto-mic = !Backend.auto-mic;
+                            Backend.set-auto-mic(Backend.auto-mic);
+                        }
+                    }
+                }
+            }
         }
 
         VerticalLayout {

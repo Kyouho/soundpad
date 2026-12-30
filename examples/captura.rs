@@ -71,6 +71,7 @@ fn main() {
     backend.set_mic_volume(150.0);
     backend.set_monitor_volume(50.0);
     backend.set_monitor(true);
+    backend.set_auto_mic(true);
     backend.set_stop_hotkey("Ctrl+Shift+Retroceso".into());
     if state == "grabar" {
         backend.set_capturing("Bocina de fútbol".into());

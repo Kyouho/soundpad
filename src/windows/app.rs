@@ -13,6 +13,7 @@ use soundpad_core::{
 };
 
 use super::{
+    default_mic,
     engine::{self, Engine, StartError},
     hotkeys::Hotkeys,
 };
@@ -32,6 +33,7 @@ pub enum Event {
     MicVolume(f32),
     MonitorVolume(f32),
     Monitor(bool),
+    AutoMic(bool),
     RefreshMics,
     Mic(String),
     StartCapture(Target),
@@ -147,6 +149,7 @@ impl<S: Screen> App<S> {
         if self.unsaved {
             self.save();
         }
+        let _ = default_mic::give_back(&mut self.library);
     }
 
     fn handle(&mut self, event: Event) -> Result<(), String> {
@@ -182,6 +185,11 @@ impl<S: Screen> App<S> {
                 self.library.settings.monitor = on;
                 self.unsaved = true;
                 self.refresh_monitor();
+            }
+            Event::AutoMic(on) => {
+                self.library.settings.auto_mic = on;
+                self.unsaved = true;
+                self.sync_default_mic();
             }
             Event::RefreshMics => self.screen.mics(engine::mic_names()),
             Event::Mic(name) => {
@@ -251,6 +259,20 @@ impl<S: Screen> App<S> {
                 self.problem = None;
             }
             Err(error) => self.problem = Some(error),
+        }
+        self.sync_default_mic();
+    }
+
+    /// Con audio, los programas usan CABLE Output; sin él, el micrófono de
+    /// siempre, para que la voz no se pierda.
+    fn sync_default_mic(&mut self) {
+        let result = if self.library.settings.auto_mic && self.engine.is_some() {
+            default_mic::take(&mut self.library)
+        } else {
+            default_mic::give_back(&mut self.library)
+        };
+        if let Err(error) = result {
+            self.screen.notice(sentence(&error));
         }
     }
 

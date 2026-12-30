@@ -1,4 +1,5 @@
 mod app;
+mod default_mic;
 mod engine;
 mod hotkeys;
 mod keys;

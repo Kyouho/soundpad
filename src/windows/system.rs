@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 
-fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 

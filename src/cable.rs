@@ -1,10 +1,10 @@
-//! Reconoce VB-CABLE entre los dispositivos de salida.
+//! Reconoce VB-CABLE entre los dispositivos.
 
-/// Posición de la entrada estéreo del cable. El nombre visible cambia según el
+/// Posición del cable estéreo en una lista de salidas o de micrófonos. El nombre visible cambia según el
 /// Windows ("CABLE Input (VB-Audio Virtual Cable)" o "Altavoces (VB-Audio
 /// Virtual Cable)"), así que se busca por el controlador. La variante de 16
 /// canales solo se usa si no hay otra.
-pub fn find_input<S: AsRef<str>>(names: &[S]) -> Option<usize> {
+pub fn find<S: AsRef<str>>(names: &[S]) -> Option<usize> {
     names
         .iter()
         .enumerate()
@@ -16,7 +16,7 @@ pub fn find_input<S: AsRef<str>>(names: &[S]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_input;
+    use super::find;
 
     #[test]
     fn finds_localized_name() {
@@ -26,17 +26,27 @@ mod tests {
             "Altavoces (VB-Audio Virtual Cable)",
             "Altavoces (Realtek(R) Audio)",
         ];
-        assert_eq!(find_input(&names), Some(2));
+        assert_eq!(find(&names), Some(2));
     }
 
     #[test]
     fn finds_english_name() {
         let names = ["Speakers (Realtek)", "CABLE Input (VB-Audio Virtual Cable)"];
-        assert_eq!(find_input(&names), Some(1));
+        assert_eq!(find(&names), Some(1));
+    }
+
+    #[test]
+    fn finds_the_microphone_side() {
+        let names = [
+            "Micrófono (Realtek(R) Audio)",
+            "CABLE Out 16 Ch (VB-Audio Virtual Cable)",
+            "CABLE Output (VB-Audio Virtual Cable)",
+        ];
+        assert_eq!(find(&names), Some(2));
     }
 
     #[test]
     fn ignores_other_devices() {
-        assert_eq!(find_input(&["Altavoces (Realtek(R) Audio)"]), None);
+        assert_eq!(find(&["Altavoces (Realtek(R) Audio)"]), None);
     }
 }

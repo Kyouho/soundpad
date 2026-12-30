@@ -47,7 +47,7 @@ impl Engine {
         let host = cpal::default_host();
         let mut outputs = named(host.output_devices());
         let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
-        let Some(index) = cable::find_input(&names) else {
+        let Some(index) = cable::find(&names) else {
             return Err(StartError::MissingCable);
         };
         let cable_device = outputs.swap_remove(index).1;
@@ -200,6 +200,14 @@ pub fn mic_names() -> Vec<String> {
         .into_iter()
         .map(|(name, _)| name)
         .collect()
+}
+
+/// Identificador de CABLE Output, el micrófono que deben usar los programas.
+pub fn cable_mic_id() -> Option<String> {
+    let mics = named(cpal::default_host().input_devices());
+    let names: Vec<&str> = mics.iter().map(|(name, _)| name.as_str()).collect();
+    let id = mics[cable::find(&names)?].1.id().ok()?;
+    Some(id.id().to_owned())
 }
 
 fn mics(host: &Host) -> Vec<(String, Device)> {

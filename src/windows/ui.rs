@@ -20,6 +20,7 @@ use soundpad_core::{library::Library, sound};
 
 use super::{
     app::{App, Event, Screen, Target, View},
+    default_mic,
     keys::{self, Capture},
     system,
 };
@@ -38,12 +39,18 @@ thread_local! {
 }
 
 pub fn run() -> Result<(), String> {
+    let restoring = std::env::args().any(|a| a == default_mic::RESTORE_ARGUMENT);
     if !system::claim_instance() {
-        system::focus_window("Soundpad");
+        if !restoring {
+            system::focus_window("Soundpad");
+        }
         return Ok(());
     }
     let data = std::env::var_os("APPDATA").ok_or("No encuentro la carpeta APPDATA.")?;
-    let (library, damaged) = Library::open(PathBuf::from(data).join("Soundpad"))?;
+    let (mut library, damaged) = Library::open(PathBuf::from(data).join("Soundpad"))?;
+    if restoring {
+        return default_mic::give_back(&mut library);
+    }
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -58,6 +65,7 @@ pub fn run() -> Result<(), String> {
     backend.set_mic_volume(settings.mic_volume.into());
     backend.set_monitor_volume(settings.monitor_volume.into());
     backend.set_monitor(settings.monitor);
+    backend.set_auto_mic(settings.auto_mic);
     if damaged {
         backend
             .set_notice("Los ajustes estaban dañados. Empiezo de cero y guardé una copia.".into());
@@ -164,6 +172,7 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_set_mic_volume, (volume) => Event::MicVolume(volume));
     forward!(on_set_monitor_volume, (volume) => Event::MonitorVolume(volume));
     forward!(on_set_monitor, (on) => Event::Monitor(on));
+    forward!(on_set_auto_mic, (on) => Event::AutoMic(on));
     forward!(on_refresh_mics, () => Event::RefreshMics);
     forward!(on_set_mic, (name) => Event::Mic(name.into()));
     forward!(on_start_capture, (id) => Event::StartCapture(target(id)));
