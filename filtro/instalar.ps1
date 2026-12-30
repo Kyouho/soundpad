@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^\{[0-9a-fA-F-]{36}\}$')][string]$Microfono,
     [Parameter(Mandatory)][string]$Registro,
     # Quita antes el filtro instalado.
-    [switch]$Reemplazar
+    [switch]$Reemplazar,
+    # Servicios detenidos que hay que volver a iniciar al terminar.
+    [string[]]$Servicios = @()
 )
 . (Join-Path $PSScriptRoot 'comun.ps1')
 Start-Transcript -LiteralPath $Registro -Force | Out-Null
@@ -24,22 +26,23 @@ try {
     if (Test-Path -LiteralPath $Estado) { throw 'Ya está instalado. Ejecuta antes el Deshacer.' }
 
     $base = "SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$Microfono\FxProperties"
-    # Windows 11 puede guardar además una copia por perfil de efectos. Solo se
-    # amplía una lista que ya exista: sin ella, Windows no sabría en qué modos
-    # aplicarla.
-    $listas = [ordered]@{}
-    foreach ($ruta in $base, "$base\{12325c6d-6d93-4ab3-bff6-d04968d361dd}\Default") {
+    # Windows 11 puede guardar además una copia por perfil de efectos.
+    $claves = @($base, "$base\{12325c6d-6d93-4ab3-bff6-d04968d361dd}\Default" | Where-Object {
+        $clave = $HKLM.OpenSubKey($_)
+        if ($clave) { $clave.Close(); $true }
+    })
+    if ($claves -notcontains $base) { throw 'No encuentro ese micrófono.' }
+    foreach ($ruta in $claves) {
         $clave = $HKLM.OpenSubKey($ruta)
-        if (-not $clave) { continue }
-        $lista = [string[]]@($clave.GetValue($ValorFiltros) | Where-Object { $_ })
+        $ocupado = @($clave.GetValue($ValorFlujo)) + @($clave.GetValue($ValorModosFlujo)) | Where-Object { $_ }
         $clave.Close()
-        if (-not $lista.Count) { continue }
-        if ($lista -contains $Clsid) { throw "El filtro ya está en $ruta" }
-        $listas[$ruta] = $lista
-        Write-Host "Antes: $($lista -join ' ') en $ruta"
+        if ($ocupado) { throw "El hueco ya está ocupado en $ruta" }
     }
-    if (-not $listas.Contains($base)) { throw 'Ese micrófono no existe o no tiene lista de filtros.' }
-    $claves = @($listas.Keys)
+    $clave = $HKLM.OpenSubKey($base)
+    $fabricante = [string[]]@($clave.GetValue($ValorModo) | Where-Object { $_ })
+    $clave.Close()
+    if ($fabricante | Where-Object { $_ -in $Clsids }) { throw 'El filtro ya está en la lista de modo.' }
+    Write-Host "Lista del fabricante: $($fabricante -join ' ')"
 
     # 1. Primero el Deshacer y lo que hay que restaurar.
     $audioClave = $HKLM.OpenSubKey($Audio)
@@ -49,7 +52,7 @@ try {
     foreach ($nombre in 'comun.ps1', 'deshacer.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $nombre) -Destination $Destino -Force
     }
-    [ordered]@{ Microfono = $Microfono; Claves = @($claves); Listas = $listas; Proteccion = $proteccion } |
+    [ordered]@{ Microfono = $Microfono; Claves = @($claves); Fabricante = $fabricante; Proteccion = $proteccion } |
         ConvertTo-Json | Set-Content -LiteralPath $Estado -Encoding UTF8
     $empezado = $true
     $enlaceDirecto = (New-Object -ComObject WScript.Shell).CreateShortcut($Acceso)
@@ -69,42 +72,78 @@ try {
     & icacls.exe $dll /grant '*S-1-5-19:(RX)' '*S-1-15-2-1:(RX)' '*S-1-15-2-2:(RX)' | Out-Null
     if ($LASTEXITCODE) { throw 'No pude dar permisos al filtro.' }
 
-    # 3. Registro del filtro.
-    $clave = $HKLM.CreateSubKey("$ClaveClsid\InprocServer32")
-    $clave.SetValue('', $dll)
-    $clave.SetValue('ThreadingModel', 'Both')
-    $clave.Close()
-    $clave = $HKLM.CreateSubKey($ClaveApo)
-    $clave.SetValue('FriendlyName', 'Soundpad')
-    $clave.SetValue('Copyright', '')
-    $numeros = @{
-        MajorVersion = 1; MinorVersion = 0; Flags = 15
-        MinInputConnections = 1; MaxInputConnections = 1
-        MinOutputConnections = 1; MaxOutputConnections = 1
-        MaxInstances = -1; NumAPOInterfaces = 1
-    }
-    foreach ($nombre in $numeros.Keys) { $clave.SetValue($nombre, $numeros[$nombre], 'DWord') }
-    $clave.SetValue('APOInterface0', '{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}')
-    $clave.Close()
+    # Para saber qué hace Windows con el filtro mientras se prueba.
+    Set-Content -LiteralPath $Diagnostico -Value 'Diagnóstico' -Encoding UTF8
+    & icacls.exe $Diagnostico /grant '*S-1-5-19:(M)' '*S-1-15-2-1:(M)' '*S-1-15-2-2:(M)' | Out-Null
 
-    # 4. Permitir filtros sin firmar y añadirlo al micrófono.
+    # 3. Registro de los dos filtros.
+    foreach ($clsid in $Clsids) {
+        $clave = $HKLM.CreateSubKey("$RaizClsid\$clsid\InprocServer32")
+        $clave.SetValue('', $dll)
+        $clave.SetValue('ThreadingModel', 'Both')
+        $clave.Close()
+        $clave = $HKLM.CreateSubKey("$RaizApo\$clsid")
+        $clave.SetValue('FriendlyName', 'Soundpad')
+        $clave.SetValue('Copyright', '')
+        $numeros = @{
+            MajorVersion = 1; MinorVersion = 0; Flags = 15
+            MinInputConnections = 1; MaxInputConnections = 1
+            MinOutputConnections = 1; MaxOutputConnections = 1
+            MaxInstances = -1; NumAPOInterfaces = 1
+        }
+        foreach ($nombre in $numeros.Keys) { $clave.SetValue($nombre, $numeros[$nombre], 'DWord') }
+        $clave.SetValue('APOInterface0', '{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}')
+        $clave.Close()
+    }
+
+    # 4. Permitir filtros sin firmar.
     $clave = $HKLM.OpenSubKey($Audio, $true)
     $clave.SetValue('DisableProtectedAudioDG', 1, 'DWord')
     $clave.Close()
-    # El último de la lista, para recibir la voz ya limpia.
+
+    # 5. El de flujo cubre los modos normales. El de modo, el que va sin
+    # procesar: su sitio en la lista depende del controlador, así que se prueba.
+    # Predeterminado, comunicaciones y voz.
+    $modos = [string[]]@(
+        '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
+        '{98951333-B9CD-48B1-A0A3-FF40682D73F7}'
+        '{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}'
+    )
     foreach ($ruta in $claves) {
         $clave = Open-Valores $ruta
-        $clave.SetValue($ValorFiltros, [string[]]($listas[$ruta] + $Clsid), 'MultiString')
+        $clave.SetValue($ValorFlujo, [string[]]@($ClsidFlujo), 'MultiString')
+        $clave.SetValue($ValorModosFlujo, $modos, 'MultiString')
         $clave.Close()
-        Write-Host "Añadido en $ruta"
     }
-    Restart-Audio
-
-    # 5. Probar de verdad.
-    & (Join-Path $PSScriptRoot 'prueba_filtro.exe') modos | Out-Host
-    $codigo = $LASTEXITCODE
-    Write-Host "Prueba: $codigo"
+    $variantes = @()
+    if ($fabricante.Count) {
+        $variantes += , @('después del fabricante', [string[]]($fabricante + $ClsidModo))
+        $variantes += , @('antes del fabricante', [string[]](@($ClsidModo) + $fabricante))
+    }
+    $variantes += , @('solo flujo', $fabricante)
+    foreach ($variante in $variantes) {
+        Write-Host "== $($variante[0])"
+        Add-Content -LiteralPath $Diagnostico -Value "== $($variante[0])" -Encoding UTF8
+        $clave = Open-Valores $base
+        Set-Lista $clave $ValorModo $variante[1]
+        $clave.Close()
+        Restart-Audio
+        $salida = @(& (Join-Path $PSScriptRoot 'prueba_filtro.exe') modos)
+        $codigo = $LASTEXITCODE
+        $salida | Out-Host
+        Write-Host "Prueba: $codigo"
+        # Vale si llega en todos los modos; la última, si al menos no rompe nada.
+        if ($codigo -eq 0) { break }
+    }
+    Get-Content -LiteralPath $Diagnostico -Encoding UTF8 | Out-Host
     if ($codigo -notin 0, 2) { throw 'El micrófono no funciona con el filtro.' }
+    if (-not ($salida -match ', LLEGA$')) { throw 'El sonido no llega en ningún modo.' }
+    # Sin el archivo, el filtro no escribe nada.
+    Remove-Item -LiteralPath $Diagnostico -Force
+    foreach ($nombre in $Servicios) {
+        Start-Service $nombre
+        Write-Host "$nombre`: $((Get-Service $nombre).Status)"
+    }
 } catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
     if ($codigo -in 0, 2) { $codigo = 1 }

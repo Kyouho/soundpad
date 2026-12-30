@@ -25,12 +25,15 @@ if ($guardado) {
             $clave = Open-Valores $ruta
             if ($clave) {
                 try {
-                    # Se quita solo lo nuestro y se respeta el resto y su orden:
-                    # es la lista que había, más lo que otro haya añadido después.
-                    $ahora = @($clave.GetValue($ValorFiltros))
-                    if ($ahora -contains $Clsid) {
-                        $otros = [string[]]@($ahora | Where-Object { $_ -and $_ -ne $Clsid })
-                        $clave.SetValue($ValorFiltros, $otros, 'MultiString')
+                    # Se quita solo lo nuestro y se respeta el resto y su orden.
+                    foreach ($valor in $ValorFlujo, $ValorModo) {
+                        $ahora = @($clave.GetValue($valor))
+                        if (-not ($ahora | Where-Object { $_ -in $Clsids })) { continue }
+                        $otros = [string[]]@($ahora | Where-Object { $_ -and $_ -notin $Clsids })
+                        Set-Lista $clave $valor $otros
+                        if ($valor -eq $ValorFlujo -and -not $otros.Count) {
+                            $clave.DeleteValue($ValorModosFlujo, $false)
+                        }
                     }
                 } finally { $clave.Close() }
             }
@@ -48,8 +51,10 @@ if ($guardado) {
     }
 }
 Intentar 'Quitar el registro del filtro' {
-    $HKLM.DeleteSubKeyTree($ClaveApo, $false)
-    $HKLM.DeleteSubKeyTree($ClaveClsid, $false)
+    foreach ($clsid in $Clsids) {
+        $HKLM.DeleteSubKeyTree("$RaizApo\$clsid", $false)
+        $HKLM.DeleteSubKeyTree("$RaizClsid\$clsid", $false)
+    }
 }
 Intentar 'Cerrar el soundpad' {
     foreach ($proceso in Get-Process soundpad -ErrorAction SilentlyContinue) {
@@ -61,7 +66,9 @@ Intentar 'Reiniciar el audio' { Restart-Audio }
 # Después de reiniciar: hasta entonces el servicio de audio lo tiene abierto.
 # Con el enlace fuera, el soundpad vuelve a usar VB-CABLE.
 Intentar 'Borrar el enlace' {
-    if (Test-Path -LiteralPath $Enlace) { Remove-Item -LiteralPath $Enlace -Force }
+    foreach ($archivo in $Enlace, $Diagnostico) {
+        if (Test-Path -LiteralPath $archivo) { Remove-Item -LiteralPath $archivo -Force }
+    }
 }
 Intentar 'Borrar el acceso directo' {
     if (Test-Path -LiteralPath $Acceso) { Remove-Item -LiteralPath $Acceso -Force }
