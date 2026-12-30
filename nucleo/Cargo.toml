@@ -1,0 +1,9 @@
+[package]
+name = "nucleo"
+version = "0.1.0"
+edition = "2024"
+description = "Audio que comparten el soundpad y su filtro de micrófono"
+publish = false
+
+[dependencies]
+rtrb = "0.4.1"

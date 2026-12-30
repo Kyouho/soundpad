@@ -1,0 +1,16 @@
+[package]
+name = "filtro"
+version = "0.1.0"
+edition = "2024"
+description = "Filtro de Windows que añade los sonidos del soundpad al micrófono"
+publish = false
+
+[lib]
+name = "soundpad_filtro"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nucleo = { path = "../nucleo" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Memory"] }

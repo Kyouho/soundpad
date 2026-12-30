@@ -201,6 +201,25 @@ impl MicReader {
         }
     }
 
+    /// Hay suficiente para `frames` muestras de salida sin quedarse a medias.
+    pub fn can_fill(&self, frames: usize) -> bool {
+        self.rx.slots() as f64 > frames as f64 * self.base_step * 1.01 + 2.0
+    }
+
+    /// Vacía lo pendiente y vuelve a empezar. A diferencia de un corte, no
+    /// aumenta el retraso: es que ya no hay nada que oír.
+    pub fn reset(&mut self) {
+        let pending = self.rx.slots();
+        if let Ok(chunk) = self.rx.read_chunk(pending) {
+            chunk.commit_all();
+        }
+        self.running = false;
+        self.history = [0.0; TAPS];
+        self.phase = 0.0;
+        self.gain = 0.0;
+        self.tail = 0.0;
+    }
+
     fn underrun(&mut self, played_ms: u64) {
         self.running = false;
         self.history = [0.0; TAPS];

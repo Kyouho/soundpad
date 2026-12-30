@@ -6,6 +6,7 @@ use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
+use nucleo::soft_limit;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::{
@@ -219,16 +220,6 @@ impl Mixer {
             }
         }
     }
-}
-
-/// Deja intacto lo que esté bajo 0,8 y comprime el resto sin pasar de 1.
-fn soft_limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
-    let level = x.abs();
-    if level <= KNEE {
-        return x;
-    }
-    (KNEE + (1.0 - KNEE) * ((level - KNEE) / (1.0 - KNEE)).tanh()).copysign(x)
 }
 
 #[cfg(test)]
