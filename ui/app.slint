@@ -229,17 +229,18 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        // Con el filtro, la voz va directa de Windows a los programas.
+        if !Backend.filter: VerticalLayout {
             spacing: 8px;
             Caption { text: "MICRÓFONO"; }
-            if !Backend.filter: MicPicker { }
-            if Backend.filter: Label { text: "Integrado en tu micrófono"; }
+            MicPicker { }
         }
 
         VerticalLayout {
             spacing: 16px;
+            alignment: start;
             Caption { text: "VOLUMEN"; }
-            VolumeControl {
+            if !Backend.filter: VolumeControl {
                 label: "Tu voz";
                 value: Backend.mic-volume;
                 maximum: 300;
@@ -267,7 +268,7 @@ component Sidebar inherits Rectangle {
             }
             HorizontalLayout {
                 Label {
-                    text: "Oír los sonidos";
+                    text: "Oírlos yo también";
                     horizontal-stretch: 1;
                 }
                 VerticalLayout {

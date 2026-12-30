@@ -159,7 +159,8 @@ impl Engine {
     pub fn set_mic_volume(&self, percent: u16) {
         match &self.route {
             Route::Cable { output, .. } => output.handle.set_mic_volume(percent),
-            Route::Filter(feeder) => feeder.set_voice_volume(percent),
+            // La voz no pasa por el soundpad.
+            Route::Filter(_) => {}
         }
     }
 

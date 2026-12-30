@@ -13,7 +13,7 @@ use std::{
 };
 
 use soundpad_core::{
-    link::{Link, MAX_VOICE_GAIN, RATE},
+    link::{Link, RATE},
     mixer::{Mixer, MixerHandle},
     settings::Settings,
     sound::Sound,
@@ -24,8 +24,6 @@ const BLOCK: usize = RATE as usize / 100;
 const LEAD: usize = BLOCK * 4;
 /// Silencio al terminar: cubre lo que el filtro pueda tener en espera.
 const TAIL: usize = BLOCK * 15;
-/// El filtro da por cerrado al soundpad tras 2 s sin latidos.
-const BEAT: Duration = Duration::from_millis(500);
 
 /// Existe si el instalador puso el filtro.
 pub fn installed() -> bool {
@@ -34,9 +32,7 @@ pub fn installed() -> bool {
 
 pub struct Feeder {
     mixer: MixerHandle,
-    link: &'static Link,
     closing: Arc<AtomicBool>,
-    normal_voice: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -46,20 +42,15 @@ impl Feeder {
             .map_err(|e| format!("no pude conectar con el filtro del micrófono: {e}"))?;
         let (mixer, handle) = Mixer::new(None, RATE, 1, settings.volume.into());
         let closing = Arc::new(AtomicBool::new(false));
-        let normal_voice = Arc::new(AtomicBool::new(true));
         let thread = {
-            let (closing, normal_voice) = (closing.clone(), normal_voice.clone());
-            thread::spawn(move || feed(mixer, link, &closing, &normal_voice))
+            let closing = closing.clone();
+            thread::spawn(move || feed(mixer, link, &closing))
         };
-        let feeder = Self {
+        Ok(Self {
             mixer: handle,
-            link,
             closing,
-            normal_voice,
             thread: Some(thread),
-        };
-        feeder.set_voice_volume(settings.mic_volume);
-        Ok(feeder)
+        })
     }
 
     pub fn play(&mut self, sound: Sound, gain: f32) {
@@ -76,13 +67,6 @@ impl Feeder {
         self.mixer.set_volume(percent);
     }
 
-    pub fn set_voice_volume(&self, percent: u16) {
-        self.link
-            .set_voice_gain((percent as f32 / 100.0).min(MAX_VOICE_GAIN));
-        self.normal_voice.store(percent == 100, Relaxed);
-        self.wake();
-    }
-
     fn wake(&self) {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
@@ -97,23 +81,14 @@ impl Drop for Feeder {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        self.link.set_active(false);
-        self.link.set_voice_gain(1.0);
-        self.link.beat();
     }
 }
 
-fn feed(mut mixer: Mixer, link: &Link, closing: &AtomicBool, normal_voice: &AtomicBool) {
+fn feed(mut mixer: Mixer, link: &Link, closing: &AtomicBool) {
     let mut block = [0.0f32; BLOCK];
     while !closing.load(Relaxed) {
-        link.beat();
         if mixer.is_idle() {
-            // Con la voz a volumen normal no hace falta ni dar latidos.
-            if normal_voice.load(Relaxed) {
-                thread::park();
-            } else {
-                thread::park_timeout(BEAT);
-            }
+            thread::park();
             continue;
         }
 
@@ -132,7 +107,6 @@ fn feed(mut mixer: Mixer, link: &Link, closing: &AtomicBool, normal_voice: &Atom
                 link.write(&block);
                 written += BLOCK;
             }
-            link.beat();
             thread::sleep(Duration::from_millis(10));
         }
         link.set_active(false);
