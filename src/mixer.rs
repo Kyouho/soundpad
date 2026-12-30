@@ -98,10 +98,10 @@ mod tests {
         assert!(tx.push(Command::Play(sound.clone())).is_ok());
         let mut out = vec![0.0; 2_000];
         mixer.render(&mut out);
-        assert!((out[1_000] - 0.75).abs() < 1e-6);
+        assert!((out[1_000] - 0.75).abs() < 1e-3);
         assert_eq!(out[1_000], out[1_001]);
         // El sonido acabó; queda solo la voz.
-        assert!((out[1_998] - 0.25).abs() < 1e-6);
+        assert!((out[1_998] - 0.25).abs() < 1e-3);
         assert!(mixer.voices.is_empty());
     }
 

@@ -36,7 +36,7 @@ mod app {
     type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
     pub fn run() -> Result<()> {
-        println!("Soundpad: prueba de audio\n");
+        println!("Soundpad: prueba de audio, versión 3\n");
         let host = cpal::default_host();
 
         let mut outputs: Vec<(String, Device)> =
@@ -129,18 +129,33 @@ mod app {
                 "s" => {
                     let _ = commands.push(Command::StopAll);
                 }
-                "e" => println!(
-                    "Pico del micrófono: {:.0} %. Voz en espera: {} ms. Cortes: {}. Saltos: {}.",
-                    stats.take_peak() * 100.0,
-                    stats.buffered_us.load(Relaxed) / 1000,
-                    stats.underruns.load(Relaxed),
-                    stats.skips.load(Relaxed),
-                ),
+                "e" => print_status(&stats),
                 "q" => break,
                 _ => println!("Usa Enter, s, e o q."),
             }
         }
         Ok(())
+    }
+
+    fn print_status(stats: &mic::Stats) {
+        let played = stats.played_ms.load(Relaxed);
+        let underruns = stats.underruns.load(Relaxed);
+        println!(
+            "Pico del micrófono: {:.0} %. Voz en espera: {} ms (objetivo {} ms).",
+            stats.take_peak() * 100.0,
+            stats.buffered_us.load(Relaxed) / 1000,
+            stats.target_ms.load(Relaxed),
+        );
+        print!("Cortes: {underruns} en {} s", played / 1000);
+        if underruns > 0 {
+            let ago = played.saturating_sub(stats.last_underrun_ms.load(Relaxed));
+            print!(", el último hace {} s", ago / 1000);
+        }
+        println!(
+            ". Saltos: {}. Mayor espera del micrófono: {} ms.",
+            stats.skips.load(Relaxed),
+            stats.max_gap_us.load(Relaxed) / 1000,
+        );
     }
 
     fn name(device: &Device) -> String {
@@ -171,7 +186,10 @@ mod app {
 
     fn report(source: &str, error: cpal::Error) {
         match error.kind() {
-            ErrorKind::Xrun | ErrorKind::RealtimeDenied => {}
+            ErrorKind::Xrun => {}
+            ErrorKind::RealtimeDenied => {
+                eprintln!("\nWindows no dio prioridad al audio ({source}); podría haber cortes.")
+            }
             ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => eprintln!(
                 "\nSe desconectó o cambió el dispositivo ({source}). Cierra y abre la prueba."
             ),

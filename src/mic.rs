@@ -4,16 +4,27 @@
 //! uno va un poco más rápido. Sin corregirlo, el búfer se vacía o crece y se oyen
 //! cortes. Aquí se ajusta la velocidad de lectura como mucho un 0,5 % para
 //! mantener el búfer cerca del objetivo.
+//!
+//! Algunos micrófonos entregan el audio a tirones. Tras cada corte el objetivo
+//! sube un poco, así que el retraso solo crece en los equipos que lo necesitan.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
+    time::Instant,
 };
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
 const TARGET_MS: u32 = 30;
-const MAX_MS: u32 = 120;
+const TARGET_STEP_MS: u32 = 10;
+const TARGET_LIMIT_MS: u32 = 100;
+/// Voz acumulada por encima del objetivo a partir de la cual se descarta.
+const EXCESS_MS: u32 = 90;
+/// Fundido al volver la voz y al cortarse, para que no se oiga un chasquido.
+const FADE_MS: u32 = 5;
 const CAPACITY_MS: u32 = 500;
 
 /// Contadores que lee la consola. Ninguno bloquea el hilo de audio.
@@ -25,6 +36,14 @@ pub struct Stats {
     pub skips: AtomicU64,
     /// Voz en espera, en microsegundos.
     pub buffered_us: AtomicU32,
+    /// Voz en espera que se intenta mantener, en milisegundos.
+    pub target_ms: AtomicU32,
+    /// Audio reproducido desde el inicio, en milisegundos.
+    pub played_ms: AtomicU64,
+    /// Valor de `played_ms` en el último corte.
+    pub last_underrun_ms: AtomicU64,
+    /// Mayor espera entre dos entregas del micrófono, en microsegundos.
+    pub max_gap_us: AtomicU32,
     peak_bits: AtomicU32,
 }
 
@@ -43,12 +62,18 @@ impl Stats {
 pub struct MicWriter {
     tx: Producer<f32>,
     channels: usize,
+    last_write: Option<Instant>,
     stats: Arc<Stats>,
 }
 
 impl MicWriter {
     /// Recibe audio intercalado y lo guarda en mono.
     pub fn write(&mut self, data: &[f32]) {
+        let now = Instant::now();
+        if let Some(last) = self.last_write.replace(now) {
+            let gap = (now - last).as_micros().min(u32::MAX as u128) as u32;
+            self.stats.max_gap_us.fetch_max(gap, Relaxed);
+        }
         let mut peak = 0.0f32;
         for frame in data.chunks_exact(self.channels) {
             let sample = frame.iter().sum::<f32>() / self.channels as f32;
@@ -64,8 +89,11 @@ pub struct MicReader {
     rx: Consumer<f32>,
     base_step: f64,
     in_rate: u32,
-    target: f64,
-    max: usize,
+    out_rate: u32,
+    played: u64,
+    target_ms: u32,
+    gain: f32,
+    tail: f32,
     fill: f64,
     phase: f64,
     current: f32,
@@ -83,27 +111,35 @@ impl MicReader {
             Relaxed,
         );
 
+        self.played += out.len() as u64;
+        let played_ms = self.played * 1000 / self.out_rate as u64;
+        self.stats.played_ms.store(played_ms, Relaxed);
+
+        let mut target = self.samples(self.target_ms);
+        let fade_step = 1000.0 / (FADE_MS * self.out_rate) as f32;
+
         if !self.running {
-            if (available as f64) < self.target {
-                out.fill(0.0);
+            if available < target {
+                self.fade_out(out, fade_step);
                 return;
             }
             self.running = true;
             self.fill = available as f64;
         }
 
-        if available > self.max {
-            let excess = available - self.target as usize;
+        if available > target + self.samples(EXCESS_MS) {
+            let excess = available - target;
             if let Ok(chunk) = self.rx.read_chunk(excess) {
                 chunk.commit_all();
             }
-            available -= excess;
+            available = target;
             self.fill = available as f64;
             self.stats.skips.fetch_add(1, Relaxed);
         }
 
         self.fill += (available as f64 - self.fill) * 0.01;
-        let error = (self.fill - self.target) / self.target;
+        target = target.max(1);
+        let error = (self.fill - target as f64) / target as f64;
         let step = self.base_step * (1.0 + (error * 0.01).clamp(-0.005, 0.005));
 
         for i in 0..out.len() {
@@ -115,37 +151,63 @@ impl MicReader {
                         self.phase -= 1.0;
                     }
                     Err(_) => {
-                        out[i..].fill(0.0);
-                        self.running = false;
-                        self.current = 0.0;
-                        self.next = 0.0;
-                        self.phase = 0.0;
-                        self.stats.underruns.fetch_add(1, Relaxed);
+                        self.underrun(played_ms);
+                        self.fade_out(&mut out[i..], fade_step);
                         return;
                     }
                 }
             }
-            out[i] = self.current + (self.next - self.current) * self.phase as f32;
+            let sample = self.current + (self.next - self.current) * self.phase as f32;
+            self.gain = (self.gain + fade_step).min(1.0);
+            out[i] = sample * self.gain;
             self.phase += step;
         }
+    }
+
+    fn underrun(&mut self, played_ms: u64) {
+        self.running = false;
+        self.tail = self.next;
+        self.current = 0.0;
+        self.next = 0.0;
+        self.phase = 0.0;
+        self.target_ms = (self.target_ms + TARGET_STEP_MS).min(TARGET_LIMIT_MS);
+        self.stats.target_ms.store(self.target_ms, Relaxed);
+        self.stats.last_underrun_ms.store(played_ms, Relaxed);
+        self.stats.underruns.fetch_add(1, Relaxed);
+    }
+
+    /// Baja a silencio desde la última muestra oída.
+    fn fade_out(&mut self, out: &mut [f32], fade_step: f32) {
+        for sample in out {
+            self.gain = (self.gain - fade_step).max(0.0);
+            *sample = self.tail * self.gain;
+        }
+    }
+
+    fn samples(&self, ms: u32) -> usize {
+        (self.in_rate as u64 * ms as u64 / 1000) as usize
     }
 }
 
 pub fn bridge(in_rate: u32, in_channels: u16, out_rate: u32) -> (MicWriter, MicReader, Arc<Stats>) {
-    let samples = |ms: u32| (in_rate as u64 * ms as u64 / 1000) as usize;
-    let (tx, rx) = RingBuffer::new(samples(CAPACITY_MS));
+    let (tx, rx) = RingBuffer::new((in_rate as u64 * CAPACITY_MS as u64 / 1000) as usize);
     let stats = Arc::new(Stats::default());
+    stats.target_ms.store(TARGET_MS, Relaxed);
     let writer = MicWriter {
         tx,
         channels: in_channels.max(1) as usize,
+        last_write: None,
         stats: stats.clone(),
     };
     let reader = MicReader {
         rx,
         base_step: in_rate as f64 / out_rate as f64,
         in_rate,
-        target: samples(TARGET_MS) as f64,
-        max: samples(MAX_MS),
+        out_rate,
+        played: 0,
+        target_ms: TARGET_MS,
+        gain: 0.0,
+        tail: 0.0,
         fill: 0.0,
         phase: 0.0,
         current: 0.0,
@@ -242,6 +304,42 @@ mod tests {
         writer.write(&[0.5; 1_920]);
         reader.read(&mut out);
         assert_eq!(out[479], 0.5);
+    }
+
+    #[test]
+    fn adapts_to_a_bursty_mic() {
+        // El micrófono entrega 60 ms de golpe cada 60 ms: con 30 ms fijos se
+        // cortaría en cada entrega.
+        let (mut writer, mut reader, stats) = bridge(48_000, 1, 48_000);
+        let mut out = [0.0f32; 480];
+        let mut after_warmup = 0;
+        for block in 0..6_000 {
+            if block % 6 == 5 {
+                writer.write(&[0.5; 2_880]);
+            }
+            reader.read(&mut out);
+            if block == 200 {
+                after_warmup = stats.underruns.load(Relaxed);
+            }
+        }
+        assert!(after_warmup <= 7, "{after_warmup} cortes al adaptarse");
+        assert_eq!(stats.underruns.load(Relaxed), after_warmup);
+        assert_eq!(stats.skips.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn dropouts_do_not_click() {
+        let (mut writer, mut reader, _) = bridge(48_000, 1, 48_000);
+        let mut out = vec![0.0f32; 4_800];
+        writer.write(&[0.5; 1_920]);
+        reader.read(&mut out[..2_400]);
+        writer.write(&[0.5; 2_400]);
+        reader.read(&mut out[2_400..]);
+        let jump = out
+            .windows(2)
+            .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(out.contains(&0.5) && out[2_390] == 0.0);
+        assert!(jump < 0.01, "salto {jump}");
     }
 
     #[test]

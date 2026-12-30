@@ -18,7 +18,8 @@ hound = "3.5.1"
 rtrb = "0.4.1"
 
 [target.'cfg(windows)'.dependencies]
-cpal = "0.18.2"
+# `realtime` da prioridad a los hilos de audio; sin ella hay cortes con la CPU ocupada.
+cpal = { version = "0.18.2", features = ["realtime"] }
 
 [profile.release]
 opt-level = 3
