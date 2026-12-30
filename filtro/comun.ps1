@@ -9,9 +9,10 @@ $Acceso = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Quit
 $Audio = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Audio'
 $ClaveClsid = "SOFTWARE\Classes\CLSID\$Clsid"
 $ClaveApo = "SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$Clsid"
-# PKEY_CompositeFX_StreamEffectClsid y los modos en que se usa.
-$ValorFiltro = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13'
-$ValorModos = '{d3993a3f-99c2-4402-b5ec-a92a0367664b},5'
+# PKEY_CompositeFX_ModeEffectClsid: la lista de filtros que Windows aplica en
+# orden, también a las apps que piden el micrófono sin procesar. Los filtros
+# propios de cada app (el hueco de al lado) no se aplican a esas.
+$ValorFiltros = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14'
 $HKLM = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 
 function Test-Administrador {
