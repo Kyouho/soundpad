@@ -24,18 +24,22 @@ try {
     if (Test-Path -LiteralPath $Estado) { throw 'Ya está instalado. Ejecuta antes el Deshacer.' }
 
     $base = "SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture\$Microfono\FxProperties"
-    # Windows 11 guarda además una copia por perfil de efectos.
-    $claves = @($base, "$base\{12325c6d-6d93-4ab3-bff6-d04968d361dd}\Default") | Where-Object {
-        $clave = $HKLM.OpenSubKey($_)
-        if ($clave) { $clave.Close(); $true }
-    }
-    if ($claves -notcontains $base) { throw 'No encuentro ese micrófono.' }
-    foreach ($ruta in $claves) {
+    # Windows 11 puede guardar además una copia por perfil de efectos. Solo se
+    # amplía una lista que ya exista: sin ella, Windows no sabría en qué modos
+    # aplicarla.
+    $listas = [ordered]@{}
+    foreach ($ruta in $base, "$base\{12325c6d-6d93-4ab3-bff6-d04968d361dd}\Default") {
         $clave = $HKLM.OpenSubKey($ruta)
-        $ocupado = @($clave.GetValue($ValorFiltro), $clave.GetValue($ValorModos)) | Where-Object { $_ }
+        if (-not $clave) { continue }
+        $lista = [string[]]@($clave.GetValue($ValorFiltros) | Where-Object { $_ })
         $clave.Close()
-        if ($ocupado) { throw "El hueco ya está ocupado en $ruta" }
+        if (-not $lista.Count) { continue }
+        if ($lista -contains $Clsid) { throw "El filtro ya está en $ruta" }
+        $listas[$ruta] = $lista
+        Write-Host "Antes: $($lista -join ' ') en $ruta"
     }
+    if (-not $listas.Contains($base)) { throw 'Ese micrófono no existe o no tiene lista de filtros.' }
+    $claves = @($listas.Keys)
 
     # 1. Primero el Deshacer y lo que hay que restaurar.
     $audioClave = $HKLM.OpenSubKey($Audio)
@@ -45,7 +49,7 @@ try {
     foreach ($nombre in 'comun.ps1', 'deshacer.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $nombre) -Destination $Destino -Force
     }
-    [ordered]@{ Microfono = $Microfono; Claves = @($claves); Proteccion = $proteccion } |
+    [ordered]@{ Microfono = $Microfono; Claves = @($claves); Listas = $listas; Proteccion = $proteccion } |
         ConvertTo-Json | Set-Content -LiteralPath $Estado -Encoding UTF8
     $empezado = $true
     $enlaceDirecto = (New-Object -ComObject WScript.Shell).CreateShortcut($Acceso)
@@ -87,18 +91,10 @@ try {
     $clave = $HKLM.OpenSubKey($Audio, $true)
     $clave.SetValue('DisableProtectedAudioDG', 1, 'DWord')
     $clave.Close()
-    # Predeterminado, comunicaciones, voz y sin procesar. Este último es el que
-    # piden los navegadores y WhatsApp: sin él no oirían los sonidos.
-    $modos = [string[]]@(
-        '{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}'
-        '{98951333-B9CD-48B1-A0A3-FF40682D73F7}'
-        '{FC1CFC9B-B9D6-4CFA-B5E0-4BB2166878B2}'
-        '{9E90EA20-B493-4FD1-A1A8-7E1361A956CF}'
-    )
+    # El último de la lista, para recibir la voz ya limpia.
     foreach ($ruta in $claves) {
         $clave = Open-Valores $ruta
-        $clave.SetValue($ValorFiltro, [string[]]@($Clsid), 'MultiString')
-        $clave.SetValue($ValorModos, $modos, 'MultiString')
+        $clave.SetValue($ValorFiltros, [string[]]($listas[$ruta] + $Clsid), 'MultiString')
         $clave.Close()
         Write-Host "Añadido en $ruta"
     }

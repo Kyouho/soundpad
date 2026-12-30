@@ -11,6 +11,7 @@ export struct SoundRow {
     hotkey: string,
     hotkey-rejected: bool,
     volume: float,
+    playing: bool,
 }
 
 /// Lo que muestra la ventana y lo que pide la persona.
@@ -319,9 +320,9 @@ component SoundItem inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
-                label: "Reproducir " + root.sound.name;
-                icon: Icons.play;
-                filled: true;
+                label: (root.sound.playing ? "Reiniciar " : "Reproducir ") + root.sound.name;
+                icon: root.sound.playing ? Icons.restart : Icons.play;
+                filled: !root.sound.playing;
                 ink: Theme.surface-alt;
                 hover-ink: Theme.surface-alt;
                 fill: Theme.ink;
@@ -334,6 +335,25 @@ component SoundItem inherits Rectangle {
             font-weight: 500;
             horizontal-stretch: 1;
             min-width: 60px;
+        }
+        if root.sound.playing: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 22px;
+                border-radius: 11px;
+                background: Theme.ink-soft;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: "Sonando";
+                        color: Theme.surface-alt;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
         VerticalLayout {
             alignment: center;

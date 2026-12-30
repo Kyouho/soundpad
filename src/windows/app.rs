@@ -2,9 +2,11 @@
 //! envía eventos y recibe copias del estado para mostrar.
 
 use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use soundpad_core::{
@@ -76,10 +78,13 @@ pub struct SoundView {
     pub hotkey: String,
     pub hotkey_rejected: bool,
     pub volume: u8,
+    pub playing: bool,
 }
 
 pub trait Screen {
     fn show(&self, view: View);
+    /// Sonidos que se oyen ahora mismo.
+    fn playing(&self, ids: Vec<String>);
     fn notice(&self, message: String);
     fn mics(&self, names: Vec<String>);
 }
@@ -92,6 +97,8 @@ pub struct App<S> {
     registered: Vec<(Target, bool)>,
     capturing: Option<Target>,
     engine: Option<Engine>,
+    /// Cuándo termina cada sonido que está sonando.
+    playing: HashMap<String, Instant>,
     problem: Option<StartError>,
     unsaved: bool,
     events: Sender<Event>,
@@ -109,6 +116,7 @@ impl<S: Screen> App<S> {
             registered: Vec::new(),
             capturing: None,
             engine: None,
+            playing: HashMap::new(),
             problem: None,
             unsaved: false,
             events,
@@ -121,13 +129,17 @@ impl<S: Screen> App<S> {
         self.show();
         loop {
             // Con todo conectado y guardado, duerme hasta el próximo evento.
-            let event = if self.unsaved {
-                incoming.recv_timeout(SAVE_DELAY)
-            } else if self.engine.is_none() {
-                incoming.recv_timeout(RETRY)
-            } else {
-                incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            let now = Instant::now();
+            let wait = [
+                self.unsaved.then_some(SAVE_DELAY),
+                self.engine.is_none().then_some(RETRY),
+                self.playing.values().min().map(|end| *end - now),
+            ];
+            let event = match wait.into_iter().flatten().min() {
+                Some(wait) => incoming.recv_timeout(wait),
+                None => incoming.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
+            self.drop_finished();
             match event {
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(event) => {
@@ -189,6 +201,7 @@ impl<S: Screen> App<S> {
             Event::Mic(name) => {
                 self.library.settings.mic = Some(name);
                 self.engine = None;
+                self.set_playing(HashMap::new());
                 self.connect();
                 self.show();
                 self.library.save()?;
@@ -225,6 +238,7 @@ impl<S: Screen> App<S> {
             }
             Event::DeviceLost => {
                 if self.engine.take().is_some() {
+                    self.set_playing(HashMap::new());
                     self.connect();
                     self.show();
                 }
@@ -265,7 +279,13 @@ impl<S: Screen> App<S> {
         if engine.monitor_error.is_some() {
             engine.refresh_monitor(&self.library.settings);
         }
-        engine.play(sound, gain);
+        let end = Instant::now() + sound.duration();
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        engine.play(hasher.finish(), sound, gain);
+        let mut playing = self.playing.clone();
+        playing.insert(id.to_owned(), end);
+        self.set_playing(playing);
         Ok(())
     }
 
@@ -273,6 +293,21 @@ impl<S: Screen> App<S> {
         if let Some(engine) = &mut self.engine {
             engine.stop_all();
         }
+        self.set_playing(HashMap::new());
+    }
+
+    fn drop_finished(&mut self) {
+        let now = Instant::now();
+        if self.playing.values().any(|end| *end <= now) {
+            let mut playing = self.playing.clone();
+            playing.retain(|_, end| *end > now);
+            self.set_playing(playing);
+        }
+    }
+
+    fn set_playing(&mut self, playing: HashMap<String, Instant>) {
+        self.playing = playing;
+        self.screen.playing(self.playing.keys().cloned().collect());
     }
 
     fn add(&mut self, paths: Vec<PathBuf>) {
@@ -371,6 +406,7 @@ impl<S: Screen> App<S> {
                     hotkey: text(sound.hotkey),
                     hotkey_rejected: rejected(Target::Sound(sound.file.clone())),
                     volume: sound.volume,
+                    playing: self.playing.contains_key(&sound.file),
                 })
                 .collect(),
             connected: engine.is_some(),

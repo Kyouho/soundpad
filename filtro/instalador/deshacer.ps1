@@ -25,13 +25,12 @@ if ($guardado) {
             $clave = Open-Valores $ruta
             if ($clave) {
                 try {
-                    # Solo se quita lo nuestro, por si otro programa añadió algo.
-                    $ahora = @($clave.GetValue($ValorFiltro))
+                    # Se quita solo lo nuestro y se respeta el resto y su orden:
+                    # es la lista que había, más lo que otro haya añadido después.
+                    $ahora = @($clave.GetValue($ValorFiltros))
                     if ($ahora -contains $Clsid) {
-                        $clave.DeleteValue($ValorFiltro, $false)
-                        $clave.DeleteValue($ValorModos, $false)
                         $otros = [string[]]@($ahora | Where-Object { $_ -and $_ -ne $Clsid })
-                        if ($otros.Count) { $clave.SetValue($ValorFiltro, $otros, 'MultiString') }
+                        $clave.SetValue($ValorFiltros, $otros, 'MultiString')
                     }
                 } finally { $clave.Close() }
             }

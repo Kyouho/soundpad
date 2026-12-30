@@ -129,13 +129,13 @@ impl Engine {
         Ok((mic_name, route))
     }
 
-    pub fn play(&mut self, sound: Sound, gain: f32) {
+    pub fn play(&mut self, id: u64, sound: Sound, gain: f32) {
         if let Some(monitor) = &mut self.monitor {
-            monitor.handle.play(sound.clone(), gain);
+            monitor.handle.play(id, sound.clone(), gain);
         }
         match &mut self.route {
-            Route::Cable { output, .. } => output.handle.play(sound, gain),
-            Route::Filter(feeder) => feeder.play(sound, gain),
+            Route::Cable { output, .. } => output.handle.play(id, sound, gain),
+            Route::Filter(feeder) => feeder.play(id, sound, gain),
         }
     }
 

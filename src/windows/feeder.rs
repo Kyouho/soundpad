@@ -53,8 +53,8 @@ impl Feeder {
         })
     }
 
-    pub fn play(&mut self, sound: Sound, gain: f32) {
-        self.mixer.play(sound, gain);
+    pub fn play(&mut self, id: u64, sound: Sound, gain: f32) {
+        self.mixer.play(id, sound, gain);
         self.wake();
     }
 

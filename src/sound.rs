@@ -1,6 +1,6 @@
 //! Lectura de archivos de audio.
 
-use std::{fs::File, path::Path, sync::Arc};
+use std::{fs::File, path::Path, sync::Arc, time::Duration};
 
 use symphonia::core::{
     codecs::audio::AudioDecoderOptions,
@@ -22,6 +22,10 @@ pub struct Clip {
 pub type Sound = Arc<Clip>;
 
 impl Clip {
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(self.samples.len() as f64 / self.rate.max(1) as f64)
+    }
+
     pub fn bytes(&self) -> usize {
         size_of_val(&*self.samples)
     }

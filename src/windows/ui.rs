@@ -10,7 +10,7 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, ModelRc, SharedString, VecModel, Weak,
+    ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak,
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{event::WindowEvent, keyboard::ModifiersState},
@@ -92,6 +92,7 @@ impl Screen for WindowScreen {
                         hotkey: sound.hotkey.into(),
                         hotkey_rejected: sound.hotkey_rejected,
                         volume: sound.volume.into(),
+                        playing: sound.playing,
                     })
                     .collect(),
             );
@@ -109,6 +110,26 @@ impl Screen for WindowScreen {
                 Some(Target::Stop) => STOP_ID.into(),
                 Some(Target::Sound(id)) => id.into(),
             });
+        });
+    }
+
+    fn playing(&self, ids: Vec<String>) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let is_playing = |row: &SoundRow| ids.iter().any(|id| *id == row.id.as_str());
+            ROWS.with_borrow_mut(|rows| {
+                for row in rows {
+                    row.playing = is_playing(row);
+                }
+            });
+            // Cambia solo esas filas, para no interrumpir lo que se esté tocando.
+            let shown = window.global::<Backend>().get_sounds();
+            for (i, mut row) in shown.iter().enumerate() {
+                let playing = is_playing(&row);
+                if row.playing != playing {
+                    row.playing = playing;
+                    shown.set_row_data(i, row);
+                }
+            }
         });
     }
 

@@ -22,11 +22,13 @@ const STOP_FADE_MS: f32 = 10.0;
 
 enum Command {
     /// El filtro solo hace falta si la frecuencia es distinta.
-    Play(Sound, f32, Option<Arc<Kernel>>),
+    Play(u64, Sound, f32, Option<Arc<Kernel>>),
     StopAll,
 }
 
 struct Voice {
+    /// Qué sonido es, para no tener dos veces el mismo.
+    id: u64,
     sound: Sound,
     kernel: Option<Arc<Kernel>>,
     pos: f64,
@@ -69,12 +71,13 @@ pub struct MixerHandle {
 }
 
 impl MixerHandle {
-    pub fn play(&mut self, sound: Sound, gain: f32) {
+    /// Si el sonido `id` ya suena, vuelve a empezar.
+    pub fn play(&mut self, id: u64, sound: Sound, gain: f32) {
         self.in_use.retain(|s| Arc::strong_count(s) > 1);
         self.in_use.push(sound.clone());
         // Si la cola está llena, la salida está detenida: el sonido se omite.
         let kernel = self.kernel(sound.rate);
-        let _ = self.commands.push(Command::Play(sound, gain, kernel));
+        let _ = self.commands.push(Command::Play(id, sound, gain, kernel));
     }
 
     fn kernel(&mut self, rate: u32) -> Option<Arc<Kernel>> {
@@ -162,8 +165,16 @@ impl Mixer {
     pub fn render(&mut self, out: &mut [f32]) {
         while let Ok(command) = self.commands.pop() {
             match command {
-                Command::Play(sound, gain, kernel) if self.voices.len() < MAX_VOICES => {
+                Command::Play(id, sound, gain, kernel) => {
+                    for voice in self.voices.iter_mut().filter(|v| v.id == id) {
+                        voice.stopping = true;
+                    }
+                    // La lista tiene el sitio reservado: aquí no se puede ampliar.
+                    if self.voices.len() == MAX_VOICES {
+                        continue;
+                    }
                     self.voices.push(Voice {
+                        id,
                         step: sound.rate as f64 / self.rate as f64,
                         sound,
                         kernel,
@@ -173,7 +184,6 @@ impl Mixer {
                         stopping: false,
                     });
                 }
-                Command::Play(..) => {}
                 Command::StopAll => self.voices.iter_mut().for_each(|v| v.stopping = true),
             }
         }
@@ -249,7 +259,7 @@ mod tests {
         let (mut writer, reader, _) = bridge(48_000, 1, 48_000);
         let (mut mixer, mut handle) = Mixer::new(Some(reader), 48_000, 2, 100);
         writer.write(&[0.25; 4_800]);
-        handle.play(constant(0.5, 700), 0.5);
+        handle.play(1, constant(0.5, 700), 0.5);
         let mut out = vec![0.0; 2_000];
         mixer.render(&mut out);
         assert!((out[1_000] - 0.5).abs() < 1e-3);
@@ -264,7 +274,7 @@ mod tests {
         let (mut writer, reader, _) = bridge(48_000, 1, 48_000);
         let (mut mixer, mut handle) = Mixer::new(Some(reader), 48_000, 1, 100);
         writer.write(&[0.25; 5_000]);
-        handle.play(constant(0.4, 48_000), 1.0);
+        handle.play(1, constant(0.4, 48_000), 1.0);
         let mut out = vec![0.0; 1_000];
         mixer.render(&mut out);
         assert!((out[999] - 0.65).abs() < 1e-3);
@@ -281,8 +291,8 @@ mod tests {
     #[test]
     fn overlaps_and_stops_without_click() {
         let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
-        for _ in 0..2 {
-            handle.play(constant(0.2, 48_000), 1.0);
+        for id in 0..2 {
+            handle.play(id, constant(0.2, 48_000), 1.0);
         }
         let mut out = vec![0.0; 1_000];
         mixer.render(&mut out);
@@ -295,6 +305,24 @@ mod tests {
     }
 
     #[test]
+    fn playing_again_restarts_instead_of_doubling() {
+        let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
+        let ramp = Arc::new(Clip {
+            samples: (0..4_800).map(|i| (i * 4) as i16).collect(),
+            rate: 48_000,
+        });
+        handle.play(7, ramp.clone(), 1.0);
+        let mut out = vec![0.0; 2_400];
+        mixer.render(&mut out);
+        handle.play(7, ramp, 1.0);
+        mixer.render(&mut out);
+        // Pasado el fundido solo queda el nuevo, desde el principio.
+        assert_eq!(mixer.voices.len(), 1);
+        assert!((out[2_399] - 2_399.0 * 4.0 / 32_768.0).abs() < 1e-3);
+        assert!(max_jump(&out) < 0.01);
+    }
+
+    #[test]
     fn converts_rate_keeping_pitch_and_duration() {
         let tone = |i: f64, rate: f64| (std::f64::consts::TAU * 9_000.0 * i / rate).sin() * 0.5;
         let sound = Arc::new(Clip {
@@ -304,7 +332,7 @@ mod tests {
             rate: 44_100,
         });
         let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
-        handle.play(sound, 1.0);
+        handle.play(1, sound, 1.0);
         let mut out = vec![0.0; 48_100];
         mixer.render(&mut out);
         for (i, sample) in out.iter().enumerate().take(47_900).skip(30) {
@@ -319,11 +347,11 @@ mod tests {
         let (mut mixer, mut handle) = Mixer::new(None, 48_000, 1, 100);
         let sound = constant(0.1, 100);
         let weak = Arc::downgrade(&sound);
-        handle.play(sound, 1.0);
+        handle.play(1, sound, 1.0);
         mixer.render(&mut [0.0; 512]);
         assert!(mixer.voices.is_empty());
         assert_eq!(weak.strong_count(), 1);
-        handle.play(constant(0.1, 100), 1.0);
+        handle.play(1, constant(0.1, 100), 1.0);
         assert_eq!(weak.strong_count(), 0);
     }
 

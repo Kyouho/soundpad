@@ -53,6 +53,7 @@ fn main() {
             hotkey: (*hotkey).into(),
             hotkey_rejected: i == 2,
             volume: 100.0 - i as f32 * 5.0,
+            playing: matches!(i, 1 | 3),
         })
         .collect();
     let empty = matches!(state, "vacio" | "error");
