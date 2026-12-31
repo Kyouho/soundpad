@@ -33,8 +33,6 @@ slint::include_modules!();
 
 /// Identifica en la ventana el atajo de detener todo. No puede ser un archivo.
 const STOP_ID: &str = "*";
-/// Lo mismo, para pausar.
-const PAUSE_ID: &str = "|";
 /// Al arrastrar varios archivos llega un aviso por cada uno: se juntan.
 const DROP_DELAY: Duration = Duration::from_millis(50);
 
@@ -163,12 +161,10 @@ impl Screen for WindowScreen {
                         hotkey_rejected: sound.hotkey_rejected,
                         volume: sound.volume.into(),
                         playing: sound.playing,
-                        paused: sound.paused,
                     })
                     .collect(),
             );
             filter(&backend);
-            show_playback(&backend);
             backend.set_connected(view.connected);
             backend.set_problem(view.problem.into());
             backend.set_needs_filter(view.needs_filter);
@@ -176,36 +172,28 @@ impl Screen for WindowScreen {
             backend.set_monitor_problem(view.monitor_problem.into());
             backend.set_stop_hotkey(view.stop_hotkey.into());
             backend.set_stop_hotkey_rejected(view.stop_hotkey_rejected);
-            backend.set_pause_hotkey(view.pause_hotkey.into());
-            backend.set_pause_hotkey_rejected(view.pause_hotkey_rejected);
             backend.set_capturing(match view.capturing {
                 None => SharedString::default(),
                 Some(Target::Stop) => STOP_ID.into(),
-                Some(Target::Pause) => PAUSE_ID.into(),
                 Some(Target::Sound(id)) => id.into(),
             });
         });
     }
 
-    fn playing(&self, sounds: Vec<(String, bool)>) {
+    fn playing(&self, ids: Vec<String>) {
         let _ = self.0.upgrade_in_event_loop(move |window| {
-            // Devuelve si cambió.
-            let update = |row: &mut SoundRow| {
-                let state = sounds.iter().find(|(id, _)| *id == row.id.as_str());
-                let before = (row.playing, row.paused);
-                (row.playing, row.paused) = (state.is_some(), state.is_some_and(|(_, p)| *p));
-                before != (row.playing, row.paused)
-            };
+            let is_playing = |row: &SoundRow| ids.iter().any(|id| *id == row.id.as_str());
             ROWS.with_borrow_mut(|rows| {
                 for row in rows {
-                    update(row);
+                    row.playing = is_playing(row);
                 }
             });
-            show_playback(&window.global::<Backend>());
             // Cambia solo esas filas, para no interrumpir lo que se esté tocando.
             let shown = window.global::<Backend>().get_sounds();
             for (i, mut row) in shown.iter().enumerate() {
-                if update(&mut row) {
+                let playing = is_playing(&row);
+                if row.playing != playing {
+                    row.playing = playing;
                     shown.set_row_data(i, row);
                 }
             }
@@ -275,16 +263,6 @@ fn set_frame(window: &MainWindow, dark: bool) {
     });
 }
 
-/// Si hay algo que pausar o detener, y si todo está en pausa.
-fn show_playback(backend: &Backend) {
-    ROWS.with_borrow(|rows| {
-        let mut active = rows.iter().filter(|row| row.playing).peekable();
-        let any = active.peek().is_some();
-        backend.set_any_playing(any);
-        backend.set_all_paused(any && active.all(|row| row.paused));
-    });
-}
-
 fn filter(backend: &Backend) {
     let query = backend.get_query().trim().to_lowercase();
     let rows: Vec<SoundRow> = ROWS.with_borrow(|rows| {
@@ -299,7 +277,6 @@ fn filter(backend: &Backend) {
 fn target(id: SharedString) -> Target {
     match id.as_str() {
         STOP_ID => Target::Stop,
-        PAUSE_ID => Target::Pause,
         _ => Target::Sound(id.into()),
     }
 }
@@ -329,7 +306,6 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_remove_filter, () => Event::RemoveFilter);
     forward!(on_update, () => Event::Update);
     forward!(on_stop, () => Event::Stop);
-    forward!(on_pause, () => Event::Pause);
     forward!(on_remove, (id) => Event::Remove(id.into()));
     forward!(on_set_volume, (volume) => Event::Volume(volume));
     forward!(on_set_monitor_volume, (volume) => Event::MonitorVolume(volume));

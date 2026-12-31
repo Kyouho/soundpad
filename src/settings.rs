@@ -22,8 +22,6 @@ pub struct Settings {
     pub dark: bool,
     pub english: bool,
     pub stop_hotkey: Option<Hotkey>,
-    /// Pausa lo que suena, o lo deja seguir.
-    pub pause_hotkey: Option<Hotkey>,
     pub sounds: Vec<Entry>,
 }
 
@@ -65,8 +63,6 @@ impl Default for Settings {
             dark: false,
             english: false,
             stop_hotkey: Some(Hotkey::default_stop()),
-            // Sin una de fábrica, para no quitarle a nadie una tecla que ya usa.
-            pause_hotkey: None,
             sounds: Vec::new(),
         }
     }
