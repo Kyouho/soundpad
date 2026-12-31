@@ -71,12 +71,12 @@ pub struct AutoUpdate {
 }
 
 impl AutoUpdate {
-    pub fn new(data: &Path) -> Option<Self> {
-        let updater = Updater::new(data, Source::built_in()?, Version::current());
-        Some(Self {
+    pub fn new(data: &Path) -> Self {
+        let updater = Updater::new(data, Source::built_in(), Version::current());
+        Self {
             updater: Arc::new(updater),
             data: data.to_owned(),
-        })
+        }
     }
 
     fn opening_mark(&self) -> PathBuf {

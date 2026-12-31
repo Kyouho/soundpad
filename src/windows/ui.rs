@@ -58,13 +58,11 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     let _ = std::fs::create_dir_all(&data);
-    let Some(updates) = AutoUpdate::new(&data) else {
-        return show(data, None);
-    };
+    let updates = AutoUpdate::new(&data);
     if updates.install_on_open() {
         return Ok(());
     }
-    show(data, Some(&updates))?;
+    show(data, &updates)?;
     let reopen = RESTART.load(Ordering::Relaxed);
     if !updates.install(reopen) && reopen {
         updater::reopen_as_is();
@@ -72,12 +70,10 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn show(data: PathBuf, updates: Option<&AutoUpdate>) -> Result<(), String> {
+fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     let (found, versions) = channel();
-    let watch = updates.map(|u| {
-        u.watch(move |version| {
-            let _ = found.send(version);
-        })
+    let watch = updates.watch(move |version| {
+        let _ = found.send(version);
     });
     let (library, damaged) = Library::open(data)?;
 
@@ -121,7 +117,7 @@ fn show(data: PathBuf, updates: Option<&AutoUpdate>) -> Result<(), String> {
     // Espera a que se guarden los ajustes.
     let _ = events.send(Event::Quit);
     let _ = worker.join();
-    if let Some(watch) = watch.filter(|_| result.is_ok()) {
+    if result.is_ok() {
         watch.closed_well();
     }
     result.map_err(|e| format!("Falló la ventana: {e}"))

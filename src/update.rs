@@ -8,6 +8,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
     thread,
     time::Duration,
 };
@@ -29,8 +30,13 @@ const MAX_PROGRAM: u64 = 200 * 1024 * 1024;
 /// Sin recibir nada durante este tiempo, se corta.
 const STALLED: Duration = Duration::from_secs(20);
 
-/// De dónde vienen las versiones y con qué llave se comprueban. Se fijan al
-/// compilar; sin ellas la app no busca actualizaciones.
+/// Siempre lleva al anuncio de la última versión publicada.
+const URL: &str = "https://github.com/Kyouho/soundpad/releases/latest/download/version.json";
+/// Comentario y llave pública de minisign.
+const KEY: &str = include_str!("../llave.pub");
+const EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// De dónde vienen las versiones y con qué llave se comprueban.
 #[derive(Clone)]
 pub struct Source {
     pub url: String,
@@ -39,13 +45,16 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn built_in() -> Option<Self> {
-        let seconds = option_env!("SOUNDPAD_CADA_SEGUNDOS").and_then(|s| s.parse().ok());
-        Some(Self {
-            url: option_env!("SOUNDPAD_VERSIONES")?.into(),
-            key: option_env!("SOUNDPAD_LLAVE")?.into(),
-            every: Duration::from_secs(seconds.unwrap_or(15 * 60)),
-        })
+    /// Para probar con otro servidor y otra llave, se compila con
+    /// `SOUNDPAD_VERSIONES`, `SOUNDPAD_LLAVE` y `SOUNDPAD_CADA_SEGUNDOS`.
+    pub fn built_in() -> Self {
+        let key = option_env!("SOUNDPAD_LLAVE").or(KEY.lines().nth(1));
+        let every = option_env!("SOUNDPAD_CADA_SEGUNDOS").and_then(|s| s.parse().ok());
+        Self {
+            url: option_env!("SOUNDPAD_VERSIONES").unwrap_or(URL).into(),
+            key: key.unwrap_or_default().into(),
+            every: every.map_or(EVERY, Duration::from_secs),
+        }
     }
 }
 
@@ -112,6 +121,8 @@ pub struct Updater {
     dir: PathBuf,
     source: Source,
     current: Version,
+    /// Firma del último anuncio rechazado, para no bajarlo otra vez.
+    rejected: Mutex<String>,
 }
 
 impl Updater {
@@ -120,6 +131,7 @@ impl Updater {
             dir: data.join("actualizacion"),
             source,
             current,
+            rejected: Mutex::default(),
         }
     }
 
@@ -159,6 +171,10 @@ impl Updater {
         if announced <= ready.unwrap_or(self.current) {
             return Ok(None);
         }
+        let mut rejected = self.rejected.lock().unwrap_or_else(|e| e.into_inner());
+        if !rejected.is_empty() && *rejected == manifest.signature {
+            return Err("esa versión ya se rechazó por su firma".into());
+        }
 
         fs::create_dir_all(&self.dir).map_err(text)?;
         let partial = self.dir.join(PARTIAL);
@@ -171,6 +187,7 @@ impl Updater {
             .and_then(|program| verify(&program, &manifest, &self.source.key));
         if let Err(error) = checked {
             let _ = fs::remove_file(&partial);
+            rejected.clone_from(&manifest.signature);
             return Err(error);
         }
         fs::rename(&partial, self.program(announced)).map_err(text)?;
@@ -272,13 +289,18 @@ pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Re
     fs::create_dir_all(&dir).map_err(text)?;
     fs::write(dir.join(BACKUP), &previous).map_err(text)?;
 
-    // Mientras el programa siga abierto, Windows no deja ni empezar a escribir.
+    // Mientras el programa siga abierto, Windows no deja ni empezar a escribir y
+    // responde ERROR_SHARING_VIOLATION. Otros fallos no se arreglan esperando.
+    let open = |error: &io::Error| cfg!(windows) && error.raw_os_error() == Some(32);
+    let brief = Duration::from_secs(2).min(patience);
     let step = Duration::from_millis(100);
     let mut waited = Duration::ZERO;
     let mut file = loop {
         match fs::OpenOptions::new().write(true).open(target) {
             Ok(file) => break file,
-            Err(error) if waited >= patience => return Err(text(error)),
+            Err(error) if waited >= if open(&error) { patience } else { brief } => {
+                return Err(text(error));
+            }
             Err(_) => {
                 thread::sleep(step);
                 waited += step;

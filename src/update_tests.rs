@@ -171,6 +171,12 @@ fn rejects_bad_signatures() {
         assert!(updater.check().is_err());
         assert!(updater.ready().is_none());
     }
+    // Lo rechazado no se baja otra vez; al publicarlo bien, sí.
+    bench.announce("0.2.0", b"otro!", bench.sign(b"nuevo", "soundpad 0.2.0"));
+    updater.check().unwrap_err();
+    assert!(updater.check().unwrap_err().contains("ya se rechazó"));
+    bench.publish("0.2.0", b"nuevo");
+    assert_eq!(updater.check(), Ok(version("0.2.0")));
 }
 
 #[test]

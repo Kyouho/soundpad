@@ -1,0 +1,95 @@
+# Publica la versión de Cargo.toml. Se lanza a mano, y quien cuida el repositorio
+# debe aprobar el trabajo "publicar": la versión llega sola a todos los PC.
+name: Publicar versión
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: publicar
+
+jobs:
+  compilar:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Comprobar que la versión es nueva
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' Cargo.toml | head -1)
+          test -n "$version"
+          last=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' | sed 's/^v//' | sort -V | tail -1)
+          if [ -n "$last" ]; then
+            test "$version" != "$last"
+            test "$(printf '%s\n' "$version" "$last" | sort -V | tail -1)" = "$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Preparar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-gnu
+          rustup default 1.100.1
+      - run: cargo test --release --locked --lib
+      - run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: soundpad
+          path: |
+            target/x86_64-pc-windows-gnu/release/soundpad.exe
+            llave.pub
+          if-no-files-found: error
+
+  # Aparte, para que nada de lo que se compila vea la llave.
+  publicar:
+    needs: compilar
+    runs-on: ubuntu-24.04
+    environment: publicar
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.compilar.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: soundpad
+      - name: Firmar y comprobar la firma
+        env:
+          LLAVE: ${{ secrets.SOUNDPAD_LLAVE_PRIVADA }}
+          CLAVE: ${{ secrets.SOUNDPAD_CLAVE }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          mv target/x86_64-pc-windows-gnu/release/soundpad.exe .
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$LLAVE" | tr -d '\r' > "$key"
+          printf '%s\n' "$CLAVE" | minisign -S -s "$key" -m soundpad.exe -t "soundpad $VERSION"
+          minisign -V -p llave.pub -m soundpad.exe
+      - name: Subir el programa y, de último, el anuncio
+        run: |
+          jq -n --arg version "$VERSION" --rawfile signature soundpad.exe.minisig \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/soundpad.exe" \
+            '{version: $version, url: $url, signature: $signature}' > version.json
+          gh release create "v$VERSION" soundpad.exe --draft --target "$GITHUB_SHA" \
+            --title "Soundpad $VERSION" --generate-notes
+          gh release download "v$VERSION" --pattern soundpad.exe --dir subido
+          cmp soundpad.exe subido/soundpad.exe
+          gh release upload "v$VERSION" version.json
+          gh release edit "v$VERSION" --draft=false --latest
+      - name: Comprobar como lo haría la app
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o anuncio.json \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/version.json"
+          test "$(jq -r .version anuncio.json)" = "$VERSION"
+          curl -fsSL --retry 5 -o bajado.exe "$(jq -r .url anuncio.json)"
+          cmp soundpad.exe bajado.exe

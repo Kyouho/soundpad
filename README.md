@@ -15,6 +15,20 @@ Estos programas usan el micrófono predeterminado de Windows. En Windows 11, con
 
 Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
+## Actualizaciones
+
+El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
+
+### Publicar una versión
+
+1. Sube el número de `version` en `Cargo.toml` y pasa el cambio a `main`. Nunca lo bajes: si una versión sale mal, publica el arreglo con un número mayor.
+2. En GitHub, abre Actions > Publicar versión > Run workflow.
+3. Cuando termine de compilar, revisa y aprueba el trabajo "publicar". Desde ese momento llega sola a todos los PC.
+
+La llave privada y su contraseña están en los secretos del entorno `publicar`, nunca en el código. `llave.pub` es la pública. Si la privada se pierde, las copias instaladas no aceptarán más versiones.
+
+La actualización solo cambia `soundpad.exe`, no el filtro de micrófono: el formato que comparten (`nucleo/src/link.rs`) debe seguir siendo compatible con los filtros ya instalados.
+
 ## Compilar
 
 En Windows: `cargo build --release`
