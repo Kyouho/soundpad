@@ -9,6 +9,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, SYSTEMTIME},
     System::{
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegDeleteKeyValueW, RegFlushKey, RegSetValueExW,
+        },
         SystemInformation::GetLocalTime,
         Threading::{CreateMutexW, WaitForSingleObject},
     },
@@ -58,6 +62,57 @@ pub fn wait_turn(name: &str, limit: Duration) {
         if !mutex.is_null() {
             WaitForSingleObject(mutex, limit.as_millis() as u32);
         }
+    }
+}
+
+const RUN_ONCE: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+const RUN_ONCE_NAME: &str = "Soundpad";
+/// Windows no ejecuta desde ahí órdenes más largas.
+const RUN_ONCE_MAX: usize = 260;
+
+/// Pide a Windows ejecutar `command` una vez, al iniciar sesión. Al volver ya
+/// está en el disco, así que resiste un corte de luz.
+pub fn run_at_next_login(command: &str) -> Result<(), String> {
+    let (path, name, value) = (wide(RUN_ONCE), wide(RUN_ONCE_NAME), wide(command));
+    if value.len() > RUN_ONCE_MAX {
+        return Err("la ruta del programa es muy larga".into());
+    }
+    // SAFETY: los textos terminan en cero, el tamaño es el de `value` y la clave
+    // abierta se cierra una vez.
+    let code = unsafe {
+        let mut key: HKEY = null_mut();
+        let mut code = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null(),
+            &mut key,
+            null_mut(),
+        );
+        if code == 0 {
+            let size = size_of_val(value.as_slice()) as u32;
+            code = RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, value.as_ptr().cast(), size);
+            if code == 0 {
+                code = RegFlushKey(key);
+            }
+            RegCloseKey(key);
+        }
+        code
+    };
+    match code {
+        0 => Ok(()),
+        code => Err(std::io::Error::from_raw_os_error(code as i32).to_string()),
+    }
+}
+
+pub fn cancel_run_at_next_login() {
+    let (path, name) = (wide(RUN_ONCE), wide(RUN_ONCE_NAME));
+    // SAFETY: ambos textos terminan en cero. Si no existe, no pasa nada.
+    unsafe {
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, path.as_ptr(), name.as_ptr());
     }
 }
 

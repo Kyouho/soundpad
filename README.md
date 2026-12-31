@@ -26,7 +26,7 @@ Algunos micrófonos no admiten filtros de Windows. En ese caso el soundpad lo av
 
 ## Actualizaciones
 
-El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
+El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Si se va la luz mientras se instala, Windows termina la instalación al volver a iniciar sesión. Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
 
 ### Publicar una versión
 

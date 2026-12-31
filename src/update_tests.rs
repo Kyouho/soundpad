@@ -217,6 +217,24 @@ fn installs_over_the_same_file() {
 }
 
 #[test]
+fn finishes_an_install_cut_halfway() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new, target) = (dir.path().join("nuevo"), dir.path().join("soundpad.exe"));
+    let updates = dir.path().join("actualizacion");
+    fs::create_dir(&updates).unwrap();
+    fs::write(&new, b"nuevo").unwrap();
+    fs::write(&target, b"nueerior").unwrap();
+    fs::write(updates.join(BACKUP), b"anterior").unwrap();
+    fs::write(updates.join(WRITING), b"").unwrap();
+    assert!(interrupted(dir.path()));
+    install(&new, &target, dir.path(), Duration::ZERO).unwrap();
+    assert!(!interrupted(dir.path()));
+    assert_eq!(fs::read(&target).unwrap(), b"nuevo");
+    // La copia buena no se cambia por la que quedó a medias.
+    assert_eq!(fs::read(updates.join(BACKUP)).unwrap(), b"anterior");
+}
+
+#[test]
 fn the_published_key_is_valid() {
     PublicKey::from_base64(KEY.lines().nth(1).unwrap()).unwrap();
 }

@@ -25,6 +25,8 @@ pub const SKIP_ARG: &str = "--sin-instalar";
 const READY: &str = "lista.json";
 const PARTIAL: &str = "descarga.tmp";
 const BACKUP: &str = "anterior.exe";
+/// Existe mientras se escribe el programa. Si quedó ahí, se cortó a la mitad.
+const WRITING: &str = "instalando";
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_PROGRAM: u64 = 200 * 1024 * 1024;
 /// Sin recibir nada durante este tiempo, se corta.
@@ -278,16 +280,23 @@ fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), Str
 
 /// Copia `new` sobre `target` en cuanto se cierre. Escribe en el mismo archivo,
 /// sin crear otros al lado, para que su icono no se mueva del escritorio. Si algo
-/// falla, deja el programa anterior.
+/// falla, deja el programa anterior. Tras un corte, basta con volver a llamarla.
 pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Result<(), String> {
     let program = fs::read(new).map_err(text)?;
-    let previous = fs::read(target).map_err(text)?;
+    let mut previous = fs::read(target).map_err(text)?;
+    let dir = data.join("actualizacion");
+    let writing = dir.join(WRITING);
     if program == previous {
+        let _ = fs::remove_file(writing);
         return Ok(());
     }
-    let dir = data.join("actualizacion");
     fs::create_dir_all(&dir).map_err(text)?;
-    fs::write(dir.join(BACKUP), &previous).map_err(text)?;
+    if writing.exists() {
+        // `target` está a medias: el bueno es el que se guardó antes del corte.
+        previous = fs::read(dir.join(BACKUP)).map_err(text)?;
+    } else {
+        write_synced(&dir.join(BACKUP), &previous).map_err(text)?;
+    }
 
     // Mientras el programa siga abierto, Windows no deja ni empezar a escribir y
     // responde ERROR_SHARING_VIOLATION. Otros fallos no se arreglan esperando.
@@ -307,6 +316,7 @@ pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Re
             }
         }
     };
+    write_synced(&writing, b"").map_err(text)?;
     let mut write = |content: &[u8]| {
         io::Seek::rewind(&mut file)?;
         file.write_all(content)?;
@@ -315,11 +325,27 @@ pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Re
     };
     if let Err(error) = write(&program) {
         return Err(match write(&previous) {
-            Ok(()) => text(error),
+            Ok(()) => {
+                let _ = fs::remove_file(&writing);
+                text(error)
+            }
             Err(second) => format!("{error}; tampoco pude volver a la anterior: {second}"),
         });
     }
+    let _ = fs::remove_file(writing);
     Ok(())
+}
+
+/// `true` si el programa quedó a medio escribir y hay que repetir [`install`].
+pub fn interrupted(data: &Path) -> bool {
+    data.join("actualizacion").join(WRITING).exists()
+}
+
+/// Escribe y espera a que llegue al disco.
+fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(content)?;
+    file.sync_all()
 }
 
 #[cfg(test)]

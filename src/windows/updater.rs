@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 
-use soundpad_core::update::{INSTALL_ARG, SKIP_ARG, Source, Updater, Version, install};
+use soundpad_core::update::{
+    INSTALL_ARG, SKIP_ARG, Source, Updater, Version, install, interrupted,
+};
 
 use super::system;
 
@@ -40,7 +42,17 @@ pub fn install_if_asked(data: &Path) -> bool {
     let _turn = system::wait_turn("Local\\Kyouho.Soundpad.Instalar", CLOSING);
     let result = std::env::current_exe()
         .map_err(|e| e.to_string())
-        .and_then(|new| install(&new, &target, data, CLOSING));
+        .and_then(|new| {
+            // Si se va la luz al escribir, el programa no abriría: Windows repite
+            // la instalación al iniciar sesión.
+            if let Err(error) = system::run_at_next_login(&retry_command(&new, &target)) {
+                log(data, &format!("no se pudo prever un corte: {error}"));
+            }
+            install(&new, &target, data, CLOSING)
+        });
+    if !interrupted(data) {
+        system::cancel_run_at_next_login();
+    }
     if let Err(error) = &result {
         log(data, &format!("no se instaló: {error}"));
     }
@@ -54,6 +66,14 @@ pub fn install_if_asked(data: &Path) -> bool {
         }
     }
     true
+}
+
+fn retry_command(new: &Path, target: &Path) -> String {
+    format!(
+        "\"{}\" {INSTALL_ARG} \"{}\"",
+        new.display(),
+        target.display()
+    )
 }
 
 pub fn skips_install() -> bool {
