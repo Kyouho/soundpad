@@ -13,16 +13,20 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak,
+    CloseRequestResponse, ComponentHandle, LogicalSize, Model, ModelRc, SharedString, VecModel,
+    Weak,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::{event::WindowEvent, keyboard::ModifiersState, window::Theme as Frame},
+        winit::{
+            dpi::PhysicalPosition, event::WindowEvent, keyboard::ModifiersState,
+            window::Theme as Frame,
+        },
     },
 };
-use soundpad_core::{lang, library::Library, say, sound, update::Version};
+use soundpad_core::{lang, library::Library, say, settings::WindowSize, sound, update::Version};
 
 use super::{
-    app::{App, Event, Link, Screen, Target, View},
+    app::{App, Edit, Event, Link, Screen, Target, View},
     filter,
     keys::{self, Capture},
     system,
@@ -57,10 +61,14 @@ pub fn run() -> Result<(), String> {
     // Tras una actualización fallida, la app anterior puede seguir cerrándose.
     let patience = Duration::from_secs(if updater::skips_install() { 10 } else { 0 });
     if !system::claim_instance(patience) {
-        system::focus_window("Soundpad");
+        // Si la abrió Windows al iniciar sesión, no hay nada que mostrar.
+        if !updater::starts_hidden() {
+            system::show_other_instance();
+        }
         return Ok(());
     }
     let _ = std::fs::create_dir_all(&data);
+    system::repair_run_at_login(updater::HIDDEN_ARG);
     let updates = AutoUpdate::new(&data);
     if updates.install_on_open() {
         return Ok(());
@@ -105,6 +113,8 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     backend.set_monitor(settings.monitor);
     backend.set_protect_mic(settings.protect_mic);
     backend.set_mic_level(settings.mic_level.into());
+    backend.set_keep_open(settings.keep_open);
+    backend.set_autostart(system::runs_at_login());
     window.global::<Lang>().set_english(settings.english);
     window.global::<Theme>().set_dark(settings.dark);
     set_frame(&window, settings.dark);
@@ -119,7 +129,27 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
         );
     }
 
+    if let Some(size) = settings.window {
+        restore_size(&window, size);
+    }
+    let hidden = updater::starts_hidden();
+    let tray = Tray::new().map_err(|e| {
+        say!(
+            "No pude abrir la ventana: {e}",
+            "Couldn't open the window: {e}"
+        )
+    })?;
+    tray.set_english(settings.english);
+    // Escondida, el icono es la única forma de llegar a ella.
+    let _ = if hidden || settings.keep_open {
+        tray.show()
+    } else {
+        tray.hide()
+    };
+    let tray = Rc::new(tray);
+
     let (events, incoming) = channel();
+    connect_tray(&window, &tray, &events);
     connect_callbacks(&window, &events);
     handle_window_events(&window, &events);
 
@@ -134,7 +164,12 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
             });
         }
     });
-    let result = window.run();
+    let weak = window.as_weak();
+    system::on_second_opening(move || {
+        let _ = weak.upgrade_in_event_loop(|window| open(&window));
+    });
+    let shown = if hidden { Ok(()) } else { window.show() };
+    let result = shown.and_then(|()| slint::run_event_loop_until_quit());
     // Espera a que se guarden los ajustes.
     let _ = events.send(Event::Quit);
     let _ = worker.join();
@@ -142,6 +177,106 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
         watch.closed_well();
     }
     result.map_err(|e| say!("Falló la ventana: {e}", "The window failed: {e}"))
+}
+
+/// Deja la ventana como la última vez.
+fn restore_size(window: &MainWindow, size: WindowSize) {
+    if size.width > 0 && size.height > 0 {
+        let size = LogicalSize::new(size.width as f32, size.height as f32);
+        window.window().set_size(size);
+    }
+    window.window().set_maximized(size.maximized);
+    let weak = window.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(window) = weak.upgrade() else { return };
+        if let Ok(frame) = window.window().winit_window().await
+            && let Some(screen) = frame.current_monitor()
+            && !frame.is_maximized()
+        {
+            let (size, area, corner) = (frame.outer_size(), screen.size(), screen.position());
+            if size.width > area.width || size.height > area.height {
+                // La pantalla de ahora es más pequeña.
+                window.window().set_maximized(true);
+            } else {
+                // Windows la pondría sin mirar si cabe desde ahí.
+                frame.set_outer_position(PhysicalPosition::new(
+                    corner.x + (area.width - size.width) as i32 / 2,
+                    corner.y + (area.height - size.height) as i32 / 2,
+                ));
+            }
+        }
+    });
+}
+
+/// Muestra la ventana y la trae al frente.
+fn open(window: &MainWindow) {
+    let _ = window.show();
+    let weak = window.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(window) = weak.upgrade() else { return };
+        if let Ok(frame) = window.window().winit_window().await {
+            frame.set_minimized(false);
+            frame.focus_window();
+        }
+    });
+}
+
+/// El icono junto al reloj, y lo que pasa al cerrar la ventana.
+fn connect_tray(window: &MainWindow, tray: &Rc<Tray>, events: &Sender<Event>) {
+    let weak = window.as_weak();
+    let show = move || {
+        if let Some(window) = weak.upgrade() {
+            open(&window);
+        }
+    };
+    tray.on_open(show);
+    let sender = events.clone();
+    tray.on_stop(move || {
+        let _ = sender.send(Event::Stop);
+    });
+    tray.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+
+    let weak = window.as_weak();
+    window.window().on_close_requested(move || {
+        let stays = weak
+            .upgrade()
+            .is_some_and(|w| w.global::<Backend>().get_keep_open());
+        if !stays {
+            let _ = slint::quit_event_loop();
+        }
+        CloseRequestResponse::HideWindow
+    });
+
+    let backend = window.global::<Backend>();
+    let (sender, icon) = (events.clone(), tray.clone());
+    backend.on_set_keep_open(move |on| {
+        let _ = if on { icon.show() } else { icon.hide() };
+        let _ = sender.send(Event::KeepOpen(on));
+    });
+    let (sender, icon) = (events.clone(), tray.clone());
+    backend.on_set_english(move |on| {
+        icon.set_english(on);
+        let _ = sender.send(Event::English(on));
+    });
+    let weak = window.as_weak();
+    backend.on_set_autostart(move |on| {
+        let Err(error) = system::set_run_at_login(on, updater::HIDDEN_ARG) else {
+            return;
+        };
+        if let Some(window) = weak.upgrade() {
+            let backend = window.global::<Backend>();
+            backend.set_autostart(false);
+            backend.set_notice(
+                say!(
+                    "No pude hacer que inicie con Windows: {error}.",
+                    "Couldn't make it start with Windows: {error}."
+                )
+                .into(),
+            );
+        }
+    });
 }
 
 struct WindowScreen(Weak<MainWindow>);
@@ -218,6 +353,34 @@ impl Screen for WindowScreen {
         });
     }
 
+    fn edit(&self, state: Edit) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let backend = window.global::<Backend>();
+            match state {
+                Edit::Ready {
+                    id,
+                    peaks,
+                    length,
+                    start,
+                    end,
+                } => {
+                    // Quizá ya lo cerraron o abrieron otro.
+                    if backend.get_edit_id() == id.as_str() {
+                        backend.set_edit_peaks(ModelRc::new(VecModel::from(peaks)));
+                        backend.set_edit_start(start as i32);
+                        backend.set_edit_end(end as i32);
+                        backend.set_edit_length(length as i32);
+                    }
+                }
+                Edit::Failed(error) => {
+                    backend.set_edit_playing(false);
+                    backend.set_edit_error(error.into());
+                }
+                Edit::Saved => backend.set_edit_id(SharedString::default()),
+            }
+        });
+    }
+
     fn restart(&self) {
         RESTART.store(true, Ordering::Relaxed);
         let _ = slint::quit_event_loop();
@@ -267,7 +430,11 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     }
     forward!(on_add_link, (url, name) => Event::AddLink(url.into(), name.into()));
     forward!(on_cancel_link, () => Event::CancelLink);
-    forward!(on_set_english, (on) => Event::English(on));
+    forward!(on_load_edit, (id) => Event::Edit(id.into()));
+    forward!(on_preview, (start, end) => Event::Preview(start as u32, end as u32));
+    forward!(on_stop_preview, () => Event::StopPreview);
+    forward!(on_save_edit, (start, end) => Event::SaveEdit(start as u32, end as u32));
+    forward!(on_close_edit, () => Event::CloseEdit);
     forward!(on_play, (id) => Event::Play(id.into()));
     forward!(on_install_filter, () => Event::InstallFilter);
     forward!(on_remove_filter, () => Event::RemoveFilter);
@@ -334,8 +501,16 @@ fn handle_window_events(window: &MainWindow, events: &Sender<Event>) {
     let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
     let weak = window.as_weak();
     let mut modifiers = ModifiersState::empty();
-    window.window().on_winit_window_event(move |_, event| {
+    window.window().on_winit_window_event(move |window, event| {
         match event {
+            // Minimizada mide cero.
+            WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                window.with_winit_window(|frame| {
+                    let size = size.to_logical::<u32>(frame.scale_factor());
+                    let maximized = frame.is_maximized();
+                    let _ = events.send(Event::Resized(size.width, size.height, maximized));
+                });
+            }
             WindowEvent::DroppedFile(path) => {
                 let first = dropped.borrow().is_empty();
                 dropped.borrow_mut().push(path.clone());

@@ -12,7 +12,7 @@ use crate::{
     mixer::loudness,
     say,
     settings::{Entry, Settings},
-    sound::{self, Sound},
+    sound::{self, Clip, Sound},
 };
 
 /// Audio decodificado que se conserva para no volver a leerlo.
@@ -102,8 +102,8 @@ impl Library {
         self.settings.sounds.push(Entry {
             name,
             file: file.clone(),
-            volume: 100,
             hotkey,
+            ..Entry::default()
         });
         if let Err(error) = self.save() {
             self.settings.sounds.pop();
@@ -141,7 +141,7 @@ impl Library {
         self.settings.sounds.iter().position(|s| s.file == file)
     }
 
-    /// Audio del sonido y su volumen propio.
+    /// Audio del sonido, ya recortado, y su volumen propio.
     pub fn sound(&mut self, index: usize) -> Result<(Sound, f32), String> {
         let entry = self.entry(index)?;
         let gain = loudness(entry.volume.into());
@@ -152,9 +152,35 @@ impl Library {
             self.cache.push(hit);
             return Ok((sound, gain));
         }
-        let sound: Sound = Arc::new(sound::decode(&self.sounds_dir().join(&file))?);
+        let (start, end) = (entry.start, entry.end);
+        let mut clip = self.whole(index)?;
+        if start > 0 || end.is_some() {
+            clip = clip.cut(start, end);
+        }
+        let sound: Sound = Arc::new(clip);
         self.remember(file, sound.clone());
         Ok((sound, gain))
+    }
+
+    /// El audio completo, sin recortar.
+    pub fn whole(&self, index: usize) -> Result<Clip, String> {
+        sound::decode(&self.sounds_dir().join(&self.entry(index)?.file))
+    }
+
+    /// Elige el trozo que suena. El archivo no cambia, así que se puede deshacer.
+    pub fn set_cut(&mut self, index: usize, start: u32, end: Option<u32>) -> Result<(), String> {
+        self.entry(index)?;
+        let entry = &mut self.settings.sounds[index];
+        let before = (entry.start, entry.end);
+        (entry.start, entry.end) = (start, end);
+        if let Err(error) = self.save() {
+            let entry = &mut self.settings.sounds[index];
+            (entry.start, entry.end) = before;
+            return Err(error);
+        }
+        let file = &self.settings.sounds[index].file;
+        self.cache.retain(|(f, _)| f != file);
+        Ok(())
     }
 
     pub fn set_hotkey(&mut self, index: usize, hotkey: Option<Hotkey>) -> Result<(), String> {
@@ -269,6 +295,20 @@ mod tests {
         assert_eq!((&*entry.name, &*entry.file), ("¿Qué? a/b", "¿Qué_ a_b.wav"));
         assert!(library.sound(index).is_ok());
         assert_eq!(file_name(" .. "), "sonido");
+    }
+
+    #[test]
+    fn plays_the_chosen_part() {
+        let (dir, mut library, source) = library();
+        library.add(&source).unwrap();
+        library.set_cut(0, 20, Some(70)).unwrap();
+        assert_eq!(library.sound(0).unwrap().0.samples.len(), 2_205);
+
+        let (mut library, _) = Library::open(dir.path().join("datos")).unwrap();
+        assert_eq!(library.sound(0).unwrap().0.samples.len(), 2_205);
+        assert_eq!(library.whole(0).unwrap().samples.len(), 4_410);
+        library.set_cut(0, 0, None).unwrap();
+        assert_eq!(library.sound(0).unwrap().0.samples.len(), 4_410);
     }
 
     #[test]

@@ -92,13 +92,26 @@ fn main() {
         backend.set_link_status("Bajando el sonido…".into());
         backend.set_link_error("Ese link es privado o ya no existe.".into());
     }
+    if state == "editor" || state == "leyendo" {
+        backend.set_edit_id("Trombón triste".into());
+        backend.set_edit_name("Trombón triste".into());
+        backend.set_edit_error("".into());
+    }
+    if state == "editor" {
+        let wave = |i: i32| ((i as f32 * 0.7).sin() * (i as f32 * 0.09).cos()).abs();
+        let peaks: Vec<f32> = (0..128).map(wave).collect();
+        backend.set_edit_peaks(ModelRc::new(VecModel::from(peaks)));
+        backend.set_edit_length(74_560);
+        backend.set_edit_start(12_340);
+        backend.set_edit_end(61_050);
+    }
     ui.set_about_open(state == "acerca");
     ui.set_activate_open(state == "activar");
 
     let (width, height) = if options.contains(&"angosto") {
-        ((860.0 * scale) as u32, (520.0 * scale) as u32)
+        ((940.0 * scale) as u32, (520.0 * scale) as u32)
     } else {
-        ((880.0 * scale) as u32, (600.0 * scale) as u32)
+        ((960.0 * scale) as u32, (600.0 * scale) as u32)
     };
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
         scale_factor: scale,

@@ -97,6 +97,24 @@ impl Engine {
     }
 }
 
+/// Para oír algo sin que salga por el micrófono. Sirve aunque el filtro no esté.
+pub struct Preview(Output);
+
+impl Preview {
+    pub fn open(settings: &Settings, events: Sender<Event>) -> Result<Self, String> {
+        open_monitor(settings, events).map(Self)
+    }
+
+    /// Si ya sonaba algo, lo reemplaza.
+    pub fn play(&mut self, sound: Sound, gain: f32) {
+        self.0.handle.play(0, sound, gain);
+    }
+
+    pub fn stop(&mut self) {
+        self.0.handle.stop_all();
+    }
+}
+
 fn open_monitor(settings: &Settings, changed: Sender<Event>) -> Result<Output, String> {
     let device = cpal::default_host()
         .default_output_device()

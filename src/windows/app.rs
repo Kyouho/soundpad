@@ -21,10 +21,12 @@ use soundpad_core::{
     links::{Found, Links},
     mixer::loudness,
     say,
+    settings::WindowSize,
+    sound::Sound,
 };
 
 use super::{
-    engine::{Engine, StartError},
+    engine::{Engine, Preview, StartError},
     filter,
     hotkeys::Hotkeys,
     job,
@@ -34,6 +36,8 @@ use super::{
 const RETRY: Duration = Duration::from_secs(2);
 /// Espera tras mover un volumen antes de guardarlo.
 const SAVE_DELAY: Duration = Duration::from_millis(700);
+/// Barras con las que el editor dibuja la onda.
+const WAVE_BARS: usize = 128;
 
 /// Los sonidos se identifican por el nombre de su archivo.
 pub enum Event {
@@ -46,12 +50,23 @@ pub enum Event {
     LinkStatus(Arc<AtomicBool>, String),
     LinkDone(Arc<AtomicBool>, Result<Found, String>),
     Remove(String),
+    /// Abrir el editor de un sonido.
+    Edit(String),
+    /// Oír en los auriculares el trozo entre esos milisegundos.
+    Preview(u32, u32),
+    StopPreview,
+    /// Guardar el trozo elegido y cerrar el editor.
+    SaveEdit(u32, u32),
+    CloseEdit,
     SoundVolume(String, f32),
     Volume(f32),
     MonitorVolume(f32),
     Monitor(bool),
     Dark(bool),
     English(bool),
+    KeepOpen(bool),
+    /// Ancho, alto y si está maximizada.
+    Resized(u32, u32, bool),
     ProtectMic(bool),
     MicLevel(f32),
     /// Otro programa cambió el volumen del micrófono en Windows.
@@ -112,14 +127,37 @@ pub enum Link {
     Added,
 }
 
+/// Cómo va el editor.
+pub enum Edit {
+    Ready {
+        id: String,
+        /// Altura de la onda, de 0 a 1.
+        peaks: Vec<f32>,
+        /// En milisegundos, como el principio y el final.
+        length: u32,
+        start: u32,
+        end: u32,
+    },
+    Failed(String),
+    Saved,
+}
+
 pub trait Screen {
     fn show(&self, view: View);
     /// Sonidos que se oyen ahora mismo.
     fn playing(&self, ids: Vec<String>);
     fn notice(&self, message: String);
     fn link(&self, state: Link);
+    fn edit(&self, state: Edit);
     /// Cierra la ventana para volver a abrirla en la versión nueva.
     fn restart(&self);
+}
+
+/// El sonido abierto en el editor.
+struct Editing {
+    id: String,
+    whole: Sound,
+    preview: Option<Preview>,
 }
 
 pub struct App<S> {
@@ -142,6 +180,7 @@ pub struct App<S> {
     links: Arc<Links>,
     /// Señal para cancelar la descarga en curso, y el nombre que tendrá.
     link: Option<(Arc<AtomicBool>, String)>,
+    editing: Option<Editing>,
     events: Sender<Event>,
 }
 
@@ -167,6 +206,7 @@ impl<S: Screen> App<S> {
             unsaved: false,
             links: Arc::new(links),
             link: None,
+            editing: None,
             events,
         }
     }
@@ -240,6 +280,29 @@ impl<S: Screen> App<S> {
                 self.show();
                 result?;
             }
+            Event::Edit(id) => {
+                if let Err(error) = self.edit(id) {
+                    self.screen.edit(Edit::Failed(sentence(&error)));
+                }
+            }
+            Event::Preview(start, end) => {
+                if let Err(error) = self.preview(start, end) {
+                    self.screen.edit(Edit::Failed(sentence(&error)));
+                }
+            }
+            Event::StopPreview => {
+                if let Some(preview) = self.editing.as_mut().and_then(|e| e.preview.as_mut()) {
+                    preview.stop();
+                }
+            }
+            Event::SaveEdit(start, end) => match self.save_edit(start, end) {
+                Ok(()) => {
+                    self.editing = None;
+                    self.screen.edit(Edit::Saved);
+                }
+                Err(error) => self.screen.edit(Edit::Failed(sentence(&error))),
+            },
+            Event::CloseEdit => self.editing = None,
             // Los volúmenes ya se ven en la ventana: no hace falta reenviarlos.
             Event::SoundVolume(id, volume) => {
                 let index = self.index(&id)?;
@@ -274,6 +337,18 @@ impl<S: Screen> App<S> {
                 self.unsaved = true;
                 lang::set_english(on);
                 self.show();
+            }
+            Event::KeepOpen(on) => {
+                self.library.settings.keep_open = on;
+                self.unsaved = true;
+            }
+            Event::Resized(width, height, maximized) => {
+                let before = self.library.settings.window;
+                let size = WindowSize::resized(before, width, height, maximized);
+                if before != Some(size) {
+                    self.library.settings.window = Some(size);
+                    self.unsaved = true;
+                }
             }
             Event::ProtectMic(on) => {
                 self.library.settings.protect_mic = on;
@@ -371,6 +446,7 @@ impl<S: Screen> App<S> {
         }
         self.busy = true;
         self.engine = None;
+        self.editing = None;
         self.mic_level = None;
         self.set_playing(HashMap::new());
         self.show();
@@ -479,6 +555,51 @@ impl<S: Screen> App<S> {
         if let Some(failure) = failure {
             self.screen.notice(failure);
         }
+    }
+
+    fn edit(&mut self, id: String) -> Result<(), String> {
+        let index = self.index(&id)?;
+        let whole: Sound = Arc::new(self.library.whole(index)?);
+        let entry = self.library.entry(index)?;
+        let length = whole.millis();
+        let end = entry.end.unwrap_or(length).min(length);
+        let start = if entry.start < end { entry.start } else { 0 };
+        self.screen.edit(Edit::Ready {
+            id: id.clone(),
+            peaks: whole.peaks(WAVE_BARS),
+            length,
+            start,
+            end,
+        });
+        self.editing = Some(Editing {
+            id,
+            whole,
+            preview: None,
+        });
+        Ok(())
+    }
+
+    fn preview(&mut self, start: u32, end: u32) -> Result<(), String> {
+        let Some(editing) = &mut self.editing else {
+            return Ok(());
+        };
+        let index = self.library.position(&editing.id);
+        let volume = index.map_or(100, |i| self.library.settings.sounds[i].volume);
+        // Se abre cada vez, por si cambiaron de auriculares.
+        let mut preview = Preview::open(&self.library.settings, self.events.clone())?;
+        let part = Arc::new(editing.whole.cut(start, Some(end)));
+        preview.play(part, loudness(volume.into()));
+        editing.preview = Some(preview);
+        Ok(())
+    }
+
+    fn save_edit(&mut self, start: u32, end: u32) -> Result<(), String> {
+        let Some(editing) = &self.editing else {
+            return Ok(());
+        };
+        let index = self.index(&editing.id)?;
+        let end = (end < editing.whole.millis()).then_some(end);
+        self.library.set_cut(index, start, end)
     }
 
     fn start_link(&mut self, url: String, name: String) {

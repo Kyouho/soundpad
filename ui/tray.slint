@@ -1,0 +1,29 @@
+/// Junto al reloj, mientras la app sigue abierta sin ventana.
+export component Tray inherits SystemTrayIcon {
+    // No comparte `Lang` con la ventana: Slint le da su propia copia.
+    in property <bool> english;
+    callback open;
+    callback stop;
+    callback quit;
+
+    icon: @image-url("icon.png");
+    tooltip: "Soundpad";
+    title: "Soundpad";
+    clicked => { root.open(); }
+
+    Menu {
+        MenuItem {
+            title: root.english ? "Open" : "Abrir";
+            activated => { root.open(); }
+        }
+        MenuItem {
+            title: root.english ? "Stop all" : "Detener todo";
+            activated => { root.stop(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: root.english ? "Quit" : "Cerrar";
+            activated => { root.quit(); }
+        }
+    }
+}
