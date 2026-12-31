@@ -1,7 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-light".into());
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("no compila la interfaz");
 
     println!("cargo:rerun-if-changed=ui/icon.ico");

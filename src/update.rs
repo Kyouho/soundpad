@@ -25,8 +25,11 @@ pub const SKIP_ARG: &str = "--sin-instalar";
 const READY: &str = "lista.json";
 const PARTIAL: &str = "descarga.tmp";
 const BACKUP: &str = "anterior.exe";
+/// Existe mientras se escribe el programa. Si quedó ahí, se cortó a la mitad.
+const WRITING: &str = "instalando";
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_PROGRAM: u64 = 200 * 1024 * 1024;
+const FRESH: &[(&str, &str)] = &[("Cache-Control", "no-cache")];
 /// Sin recibir nada durante este tiempo, se corta.
 const STALLED: Duration = Duration::from_secs(20);
 
@@ -163,7 +166,7 @@ impl Updater {
         let agent = agent(!local);
 
         let mut manifest = Vec::new();
-        let mut response = get(&agent, &self.source.url)?;
+        let mut response = get(&agent, &self.source.url, FRESH)?;
         copy(&mut response, &mut manifest, MAX_MANIFEST)?;
         let manifest: Manifest =
             serde_json::from_slice(&manifest).map_err(|_| "el anuncio no se entiende")?;
@@ -179,7 +182,11 @@ impl Updater {
         fs::create_dir_all(&self.dir).map_err(text)?;
         let partial = self.dir.join(PARTIAL);
         let mut file = fs::File::create(&partial).map_err(text)?;
-        copy(&mut get(&agent, &manifest.url)?, &mut file, MAX_PROGRAM)?;
+        copy(
+            &mut get(&agent, &manifest.url, FRESH)?,
+            &mut file,
+            MAX_PROGRAM,
+        )?;
         file.sync_all().map_err(text)?;
         drop(file);
         let checked = fs::read(&partial)
@@ -218,7 +225,7 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn agent(https_only: bool) -> Agent {
+pub(crate) fn agent(https_only: bool) -> Agent {
     let config = Agent::config_builder()
         .https_only(https_only)
         .user_agent("soundpad")
@@ -238,12 +245,17 @@ fn agent(https_only: bool) -> Agent {
     config.build().new_agent()
 }
 
-fn get(agent: &Agent, url: &str) -> Result<impl Read + use<>, String> {
-    let response = agent
-        .get(url)
-        .header("Cache-Control", "no-cache")
-        .call()
-        .map_err(text)?;
+pub(crate) fn get(
+    agent: &Agent,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<impl Read + use<>, String> {
+    let request = headers
+        .iter()
+        .fold(agent.get(url), |request, (name, value)| {
+            request.header(*name, *value)
+        });
+    let response = request.call().map_err(text)?;
     let expected = response.body().content_length();
     let reader = response.into_body().into_reader();
     Ok(Exact { reader, expected })
@@ -268,7 +280,7 @@ impl<R: Read> Read for Exact<R> {
     }
 }
 
-fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
+pub(crate) fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
     let copied = io::copy(&mut from.take(limit + 1), to).map_err(text)?;
     if copied > limit {
         return Err("el archivo es demasiado grande".into());
@@ -278,16 +290,23 @@ fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), Str
 
 /// Copia `new` sobre `target` en cuanto se cierre. Escribe en el mismo archivo,
 /// sin crear otros al lado, para que su icono no se mueva del escritorio. Si algo
-/// falla, deja el programa anterior.
+/// falla, deja el programa anterior. Tras un corte, basta con volver a llamarla.
 pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Result<(), String> {
     let program = fs::read(new).map_err(text)?;
-    let previous = fs::read(target).map_err(text)?;
+    let mut previous = fs::read(target).map_err(text)?;
+    let dir = data.join("actualizacion");
+    let writing = dir.join(WRITING);
     if program == previous {
+        let _ = fs::remove_file(writing);
         return Ok(());
     }
-    let dir = data.join("actualizacion");
     fs::create_dir_all(&dir).map_err(text)?;
-    fs::write(dir.join(BACKUP), &previous).map_err(text)?;
+    if writing.exists() {
+        // `target` está a medias: el bueno es el que se guardó antes del corte.
+        previous = fs::read(dir.join(BACKUP)).map_err(text)?;
+    } else {
+        write_synced(&dir.join(BACKUP), &previous).map_err(text)?;
+    }
 
     // Mientras el programa siga abierto, Windows no deja ni empezar a escribir y
     // responde ERROR_SHARING_VIOLATION. Otros fallos no se arreglan esperando.
@@ -307,6 +326,7 @@ pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Re
             }
         }
     };
+    write_synced(&writing, b"").map_err(text)?;
     let mut write = |content: &[u8]| {
         io::Seek::rewind(&mut file)?;
         file.write_all(content)?;
@@ -315,11 +335,27 @@ pub fn install(new: &Path, target: &Path, data: &Path, patience: Duration) -> Re
     };
     if let Err(error) = write(&program) {
         return Err(match write(&previous) {
-            Ok(()) => text(error),
+            Ok(()) => {
+                let _ = fs::remove_file(&writing);
+                text(error)
+            }
             Err(second) => format!("{error}; tampoco pude volver a la anterior: {second}"),
         });
     }
+    let _ = fs::remove_file(writing);
     Ok(())
+}
+
+/// `true` si el programa quedó a medio escribir y hay que repetir [`install`].
+pub fn interrupted(data: &Path) -> bool {
+    data.join("actualizacion").join(WRITING).exists()
+}
+
+/// Escribe y espera a que llegue al disco.
+fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(content)?;
+    file.sync_all()
 }
 
 #[cfg(test)]

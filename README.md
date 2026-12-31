@@ -6,13 +6,21 @@ Soundpad ligero para Windows, en Rust. Añade sonidos a tu micrófono de siempre
 
 1. Descarga [`soundpad.exe`](https://github.com/Kyouho/soundpad/releases/latest/download/soundpad.exe) y guárdalo donde quieras. No se instala. Windows puede avisar la primera vez, porque el programa no tiene un certificado de pago: pulsa "Más información" y "Ejecutar de todas formas".
 2. Ábrelo, pulsa **Activar** y acepta el permiso. El sonido del PC se corta unos segundos.
-3. Arrastra tus audios (MP3, WAV, OGG, FLAC, M4A o AAC) a la ventana.
+3. Arrastra tus audios o videos (MP3, WAV, OGG, FLAC, M4A, AAC, MP4, MOV o WEBM) a la ventana, o pega un link.
 
 Los demás programas siguen usando tu micrófono normal: no hay que elegir nada en ellos. En Discord, desactiva la supresión de ruido, la cancelación de eco y el control automático de ganancia, que borran o deforman los sonidos.
 
 Para cambiar un atajo, púlsalo en la lista y teclea el nuevo. Los primeros nueve sonidos reciben los atajos `Ctrl+Shift+1` a `Ctrl+Shift+9`, y `Ctrl+Shift+Retroceso` detiene todo.
 
 Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
+
+Abajo a la izquierda se cambia el idioma (español o inglés) y el modo oscuro.
+
+### Sonidos desde un link
+
+El botón del eslabón baja el sonido de un video o audio de TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud y muchos otros sitios, de hasta 5 minutos. Los links privados o que piden una cuenta no sirven. Baja solo lo que tengas permiso de usar.
+
+Las descargas las hace [yt-dlp](https://github.com/yt-dlp/yt-dlp), que la app baja de su página oficial la primera vez (unos 25 MB) y renueva cuando hace falta, en `%APPDATA%\Soundpad\links`. Los links de X pasan por [FxTwitter](https://github.com/FxEmbed/FxEmbed), porque X no deja entrar a yt-dlp.
 
 ### Qué cambia en Windows
 
@@ -26,7 +34,7 @@ Algunos micrófonos no admiten filtros de Windows. En ese caso el soundpad lo av
 
 ## Actualizaciones
 
-El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
+El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Si se va la luz mientras se instala, Windows termina la instalación al volver a iniciar sesión. Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
 
 ### Publicar una versión
 
@@ -44,9 +52,11 @@ En Windows: `cargo build --release`
 
 Desde Linux: `cargo build --release --target x86_64-pc-windows-gnu` (requiere `mingw-w64`)
 
-Pruebas: `cargo test --release`
+Pruebas: `cargo test --release`. Las que bajan links de verdad: `cargo test --bin soundpad -- --ignored --nocapture`
 
 Vista previa de la ventana sin abrirla: `cargo run --release --example captura -- ventana.png`
+
+Los textos van en español y en inglés, uno al lado del otro: `Lang.t("…", "…")` en la ventana y `say!("…", "…")` en Rust.
 
 ## Licencias de terceros
 

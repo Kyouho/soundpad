@@ -5,21 +5,29 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use soundpad_core::{
     hotkey::Hotkey,
+    lang,
     library::{Library, MAX_SOUND_VOLUME},
+    links::{Found, Links},
     mixer::loudness,
+    say,
 };
 
 use super::{
     engine::{Engine, StartError},
     filter,
     hotkeys::Hotkeys,
+    job,
     mic_level::MicLevel,
 };
 
@@ -32,11 +40,18 @@ pub enum Event {
     Play(String),
     Stop,
     Add(Vec<PathBuf>),
+    /// Bajar el sonido de un link. Lo segundo es el nombre, que puede ir vacío.
+    AddLink(String, String),
+    CancelLink,
+    LinkStatus(Arc<AtomicBool>, String),
+    LinkDone(Arc<AtomicBool>, Result<Found, String>),
     Remove(String),
     SoundVolume(String, f32),
     Volume(f32),
     MonitorVolume(f32),
     Monitor(bool),
+    Dark(bool),
+    English(bool),
     ProtectMic(bool),
     MicLevel(f32),
     /// Otro programa cambió el volumen del micrófono en Windows.
@@ -90,11 +105,19 @@ pub struct SoundView {
     pub playing: bool,
 }
 
+/// Cómo va la descarga de un link.
+pub enum Link {
+    Working(String),
+    Failed(String),
+    Added,
+}
+
 pub trait Screen {
     fn show(&self, view: View);
     /// Sonidos que se oyen ahora mismo.
     fn playing(&self, ids: Vec<String>);
     fn notice(&self, message: String);
+    fn link(&self, state: Link);
     /// Cierra la ventana para volver a abrirla en la versión nueva.
     fn restart(&self);
 }
@@ -116,12 +139,17 @@ pub struct App<S> {
     /// Mientras se cambia el filtro no se puede tocar el audio.
     busy: bool,
     unsaved: bool,
+    links: Arc<Links>,
+    /// Señal para cancelar la descarga en curso, y el nombre que tendrá.
+    link: Option<(Arc<AtomicBool>, String)>,
     events: Sender<Event>,
 }
 
 impl<S: Screen> App<S> {
     pub fn new(library: Library, screen: S, events: Sender<Event>) -> Self {
         let keys = events.clone();
+        let links = Links::new(library.dir(), job::run);
+        links.clean();
         Self {
             library,
             screen,
@@ -137,6 +165,8 @@ impl<S: Screen> App<S> {
             filter_state: filter::State::Ready,
             busy: false,
             unsaved: false,
+            links: Arc::new(links),
+            link: None,
             events,
         }
     }
@@ -181,6 +211,7 @@ impl<S: Screen> App<S> {
                 }
             }
         }
+        self.cancel_link();
         if self.unsaved {
             self.save();
         }
@@ -191,6 +222,18 @@ impl<S: Screen> App<S> {
             Event::Play(id) => self.play(&id)?,
             Event::Stop => self.stop(),
             Event::Add(paths) => self.add(paths),
+            Event::AddLink(url, name) => self.start_link(url, name),
+            Event::CancelLink => self.cancel_link(),
+            Event::LinkStatus(link, status) => {
+                if self.is_current(&link) {
+                    self.screen.link(Link::Working(status));
+                }
+            }
+            Event::LinkDone(link, result) => {
+                if self.is_current(&link) {
+                    self.finish_link(result);
+                }
+            }
             Event::Remove(id) => {
                 let result = self.index(&id).and_then(|i| self.library.remove(i));
                 self.register_hotkeys();
@@ -221,6 +264,16 @@ impl<S: Screen> App<S> {
                 self.library.settings.monitor = on;
                 self.unsaved = true;
                 self.refresh_monitor();
+            }
+            Event::Dark(on) => {
+                self.library.settings.dark = on;
+                self.unsaved = true;
+            }
+            Event::English(on) => {
+                self.library.settings.english = on;
+                self.unsaved = true;
+                lang::set_english(on);
+                self.show();
             }
             Event::ProtectMic(on) => {
                 self.library.settings.protect_mic = on;
@@ -260,7 +313,10 @@ impl<S: Screen> App<S> {
                 self.assign(&target, Some(hotkey))?;
                 self.end_capture();
                 if self.registered.contains(&(target, true)) {
-                    return Err("ese atajo ya lo usa otro programa. Prueba con otro".into());
+                    return Err(say!(
+                        "ese atajo ya lo usa otro programa. Prueba con otro",
+                        "another program already uses that shortcut. Try a different one"
+                    ));
                 }
             }
             Event::MonitorChanged => self.refresh_monitor(),
@@ -275,10 +331,22 @@ impl<S: Screen> App<S> {
             }
             Event::Update => {
                 if self.busy {
-                    return Err("espera a que termine el cambio en el micrófono".into());
+                    return Err(say!(
+                        "espera a que termine el cambio en el micrófono",
+                        "wait for the microphone change to finish"
+                    ));
+                }
+                if self.link.is_some() {
+                    return Err(say!(
+                        "espera a que termine de bajar el sonido",
+                        "wait for the sound to finish downloading"
+                    ));
                 }
                 if !self.playing.is_empty() {
-                    return Err("espera a que termine el sonido, o detenlo, para actualizar".into());
+                    return Err(say!(
+                        "espera a que termine el sonido, o detenlo, para actualizar",
+                        "wait for the sound to finish, or stop it, to update"
+                    ));
                 }
                 self.screen.restart();
             }
@@ -288,9 +356,12 @@ impl<S: Screen> App<S> {
     }
 
     fn index(&self, id: &str) -> Result<usize, String> {
-        self.library
-            .position(id)
-            .ok_or_else(|| "ese sonido ya no está en la lista".into())
+        self.library.position(id).ok_or_else(|| {
+            say!(
+                "ese sonido ya no está en la lista",
+                "that sound is no longer in the list"
+            )
+        })
     }
 
     /// Suelta el audio, hace el cambio en otro hilo y avisa al terminar.
@@ -350,7 +421,7 @@ impl<S: Screen> App<S> {
     fn play(&mut self, id: &str) -> Result<(), String> {
         let index = self.index(id)?;
         let Some(engine) = &mut self.engine else {
-            return Err("todavía no hay audio".into());
+            return Err(say!("todavía no hay audio", "there's no audio yet"));
         };
         let (sound, gain) = self.library.sound(index)?;
         if engine.monitor_error.is_some() {
@@ -393,9 +464,10 @@ impl<S: Screen> App<S> {
                 Ok(_) => added += 1,
                 Err(error) => {
                     let name = path.file_name().unwrap_or(path.as_os_str());
-                    failure = Some(format!(
-                        "No pude añadir \"{}\": {error}.",
-                        name.to_string_lossy()
+                    let name = name.to_string_lossy();
+                    failure = Some(say!(
+                        "No pude añadir \"{name}\": {error}.",
+                        "Couldn't add \"{name}\": {error}."
                     ));
                 }
             }
@@ -406,6 +478,59 @@ impl<S: Screen> App<S> {
         }
         if let Some(failure) = failure {
             self.screen.notice(failure);
+        }
+    }
+
+    fn start_link(&mut self, url: String, name: String) {
+        self.cancel_link();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.link = Some((cancel.clone(), name.trim().to_owned()));
+        let (links, events) = (self.links.clone(), self.events.clone());
+        thread::spawn(move || {
+            let result = links.download(&url, &cancel, |status| {
+                let _ = events.send(Event::LinkStatus(cancel.clone(), status));
+            });
+            let _ = events.send(Event::LinkDone(cancel, result));
+        });
+    }
+
+    fn cancel_link(&mut self) {
+        if let Some((cancel, _)) = self.link.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// `false` si es de una descarga que ya se canceló.
+    fn is_current(&self, link: &Arc<AtomicBool>) -> bool {
+        self.link
+            .as_ref()
+            .is_some_and(|(l, _)| Arc::ptr_eq(l, link))
+    }
+
+    fn finish_link(&mut self, result: Result<Found, String>) {
+        let name = self.link.take().map(|(_, name)| name).unwrap_or_default();
+        let added = result.and_then(|found| {
+            let name = [name, found.title.clone()]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or_else(|| say!("Sonido", "Sound"));
+            let index = self.library.add_as(&found.file, name)?;
+            if self.library.sound(index)?.0.is_silent() {
+                self.library.remove(index)?;
+                return Err(say!("ese link no tiene sonido", "that link has no sound"));
+            }
+            Ok(index)
+        });
+        match added {
+            Ok(index) => {
+                self.register_hotkeys();
+                self.show();
+                self.screen.link(Link::Added);
+                let name = &self.library.settings.sounds[index].name;
+                self.screen
+                    .notice(say!("Añadí \"{name}\".", "Added \"{name}\"."));
+            }
+            Err(error) => self.screen.link(Link::Failed(sentence(&error))),
         }
     }
 
@@ -468,7 +593,7 @@ impl<S: Screen> App<S> {
     fn show(&self) {
         let settings = &self.library.settings;
         let rejected = |target: Target| self.registered.contains(&(target, true));
-        let text = |hotkey: Option<Hotkey>| hotkey.map(|h| h.to_string()).unwrap_or_default();
+        let text = |hotkey: Option<Hotkey>| hotkey.map(Hotkey::label).unwrap_or_default();
         let engine = self.engine.as_ref();
         self.screen.show(View {
             sounds: settings
@@ -485,18 +610,19 @@ impl<S: Screen> App<S> {
                 .collect(),
             connected: engine.is_some(),
             problem: match (&self.problem, self.filter_state) {
-                _ if self.busy => "Cambiando tu micrófono. Puede tardar un minuto, y el \
-                                   sonido del PC se corta unos segundos."
-                    .into(),
+                _ if self.busy => say!(
+                    "Cambiando tu micrófono. Puede tardar un minuto, y el sonido del PC se corta unos segundos.",
+                    "Changing your microphone. It can take a minute, and the PC's sound cuts out for a few seconds."
+                ),
                 (Some(StartError::Inactive), _) => {
-                    "Actívalo en tu micrófono para que los demás oigan tus sonidos.".into()
+                    say!("Actívalo en tu micrófono para que los demás oigan tus sonidos.", "Turn it on for your microphone so others can hear your sounds.")
                 }
                 (Some(StartError::Other(error)), _) => sentence(error),
                 (None, filter::State::OtherMic) => {
-                    "Cambiaste de micrófono. Actívalo también en el que usas ahora.".into()
+                    say!("Cambiaste de micrófono. Actívalo también en el que usas ahora.", "You switched microphones. Turn it on for the one you use now too.")
                 }
                 (None, filter::State::Lost) => {
-                    "Windows quitó el soundpad de tu micrófono. Vuelve a activarlo.".into()
+                    say!("Windows quitó el soundpad de tu micrófono. Vuelve a activarlo.", "Windows removed the soundpad from your microphone. Turn it on again.")
                 }
                 (None, filter::State::Ready) => String::new(),
             },

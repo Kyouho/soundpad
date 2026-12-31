@@ -8,6 +8,7 @@ use cpal::{
 };
 use soundpad_core::{
     mixer::{Mixer, MixerHandle},
+    say,
     settings::Settings,
     sound::Sound,
 };
@@ -99,7 +100,12 @@ impl Engine {
 fn open_monitor(settings: &Settings, changed: Sender<Event>) -> Result<Output, String> {
     let device = cpal::default_host()
         .default_output_device()
-        .ok_or("no hay altavoces ni auriculares")?;
+        .ok_or_else(|| {
+            say!(
+                "no hay altavoces ni auriculares",
+                "there are no speakers or headphones"
+            )
+        })?;
     let config = output_config(&device)?;
     let volume = settings.monitor_volume.into();
     let (mut mixer, handle) = Mixer::new(config.sample_rate, config.channels, volume);
@@ -134,5 +140,8 @@ fn is_fatal(error: &cpal::Error) -> bool {
 }
 
 fn output_error(error: cpal::Error) -> String {
-    format!("falló la salida de audio: {error}")
+    say!(
+        "falló la salida de audio: {error}",
+        "audio output failed: {error}"
+    )
 }

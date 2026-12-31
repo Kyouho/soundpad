@@ -31,6 +31,8 @@ use windows_sys::Win32::{
     },
 };
 
+use soundpad_core::{lang, say};
+
 use super::{filter_check, system::wide};
 
 const ADMIN_ARG: &str = "--filtro";
@@ -197,18 +199,41 @@ fn is_registered(mic: &str) -> bool {
 /// Pone el filtro en el micrófono predeterminado. Tarda hasta un minuto: hay que
 /// llamarlo desde un hilo aparte y con el enlace cerrado.
 pub fn install() -> Result<String, String> {
-    let mic = default_mic().ok_or("no encuentro ningún micrófono")?;
+    let mic = default_mic().ok_or_else(|| {
+        say!(
+            "no encuentro ningún micrófono",
+            "couldn't find any microphone"
+        )
+    })?;
     match elevate(&format!("{ADMIN_ARG} {INSTALL} {mic}"))? {
-        0 => Ok("Listo. Si Discord, WhatsApp o un juego estaban abiertos, reinícialos.".into()),
-        2 => Ok("Listo, pero en este micrófono WhatsApp puede no recibir los sonidos.".into()),
-        _ => Err(format!("no se pudo activar: {}", failure())),
+        0 => Ok(say!(
+            "Listo. Si Discord, WhatsApp o un juego estaban abiertos, reinícialos.",
+            "Done. If Discord, WhatsApp or a game were open, restart them."
+        )),
+        2 => Ok(say!(
+            "Listo, pero en este micrófono WhatsApp puede no recibir los sonidos.",
+            "Done, but WhatsApp may not get the sounds with this microphone."
+        )),
+        _ => {
+            let reason = failure();
+            Err(say!(
+                "no se pudo activar: {reason}",
+                "couldn't turn it on: {reason}"
+            ))
+        }
     }
 }
 
 pub fn remove() -> Result<String, String> {
     match elevate(&format!("{ADMIN_ARG} {REMOVE}"))? {
-        0 => Ok("Listo: tu micrófono quedó como antes.".into()),
-        _ => Err("no se pudo quitar del todo. Reinicia el PC y vuelve a intentarlo".into()),
+        0 => Ok(say!(
+            "Listo: tu micrófono quedó como antes.",
+            "Done: your microphone is back to how it was."
+        )),
+        _ => Err(say!(
+            "no se pudo quitar del todo. Reinicia el PC y vuelve a intentarlo",
+            "couldn't remove it completely. Restart the PC and try again"
+        )),
     }
 }
 
@@ -218,8 +243,27 @@ fn failure() -> String {
     String::from_utf8_lossy(&text)
         .lines()
         .find_map(|line| line.trim_start_matches('\u{feff}').strip_prefix("ERROR: "))
-        .map(|reason| reason.trim().trim_end_matches('.').to_owned())
-        .unwrap_or_else(|| "el instalador no terminó".into())
+        .map(|reason| translate(reason.trim().trim_end_matches('.')).to_owned())
+        .unwrap_or_else(|| say!("el instalador no terminó", "the installer didn't finish"))
+}
+
+/// El instalador escribe en español.
+fn translate(reason: &str) -> &str {
+    if !lang::english() {
+        return reason;
+    }
+    match reason {
+        "Este micrófono no admite filtros de Windows" => {
+            "this microphone doesn't support Windows filters"
+        }
+        "Otro programa ya puso su filtro en este micrófono" => {
+            "another program already put its filter on this microphone"
+        }
+        "No pude quitar el filtro anterior" => "couldn't remove the previous filter",
+        "El micrófono no funciona con el filtro" => "the microphone doesn't work with the filter",
+        "El sonido no llega en ningún modo" => "the sound doesn't get through",
+        other => other,
+    }
 }
 
 /// Ejecuta este programa como administrador y espera su resultado.
@@ -241,9 +285,15 @@ fn elevate(arguments: &str) -> Result<u32, String> {
     unsafe {
         if ShellExecuteExW(&mut info) == 0 {
             return Err(if GetLastError() == ERROR_CANCELLED {
-                "no se cambió nada: hace falta tu permiso".into()
+                say!(
+                    "no se cambió nada: hace falta tu permiso",
+                    "nothing was changed: your permission is needed"
+                )
             } else {
-                "Windows no dejó pedir permiso de administrador".into()
+                say!(
+                    "Windows no dejó pedir permiso de administrador",
+                    "Windows didn't allow asking for administrator permission"
+                )
             });
         }
         let mut code = 1;

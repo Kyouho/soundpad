@@ -1,0 +1,7 @@
+/// Cada texto va con su versión en inglés.
+export global Lang {
+    in-out property <bool> english;
+    public pure function t(spanish: string, english: string) -> string {
+        return root.english ? english : spanish;
+    }
+}

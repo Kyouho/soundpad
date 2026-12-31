@@ -19,17 +19,32 @@ pub struct Settings {
     pub volume: u8,
     pub monitor: bool,
     pub monitor_volume: u8,
+    pub dark: bool,
+    pub english: bool,
     pub stop_hotkey: Option<Hotkey>,
     pub sounds: Vec<Entry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Entry {
     pub name: String,
     /// Nombre del archivo dentro de la carpeta de sonidos.
     pub file: String,
     pub volume: u8,
     pub hotkey: Option<Hotkey>,
+}
+
+/// Lo que falte en ajustes de otra versión, para no darlos por dañados.
+impl Default for Entry {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            file: String::new(),
+            volume: 100,
+            hotkey: None,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -40,6 +55,8 @@ impl Default for Settings {
             volume: 80,
             monitor: true,
             monitor_volume: 50,
+            dark: false,
+            english: false,
             stop_hotkey: Some(Hotkey::default_stop()),
             sounds: Vec::new(),
         }
@@ -120,5 +137,16 @@ mod tests {
         fs::write(dir.path().join(FILE), r#"{"volume": 10}"#).unwrap();
         let (settings, damaged) = Settings::load(dir.path()).unwrap();
         assert!(!damaged && settings.volume == 10 && settings.monitor);
+    }
+
+    #[test]
+    fn fills_in_missing_sound_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"sounds": [{"name": "Risa", "file": "Risa.mp3"}]}"#;
+        fs::write(dir.path().join(FILE), text).unwrap();
+        let (settings, damaged) = Settings::load(dir.path()).unwrap();
+        assert!(!damaged);
+        assert_eq!(settings.sounds[0].file, "Risa.mp3");
+        assert_eq!(settings.sounds[0].volume, 100);
     }
 }
