@@ -24,6 +24,8 @@ pub struct Settings {
     /// Al cerrar la ventana, seguir junto al reloj.
     pub keep_open: bool,
     pub window: Option<WindowSize>,
+    /// Ya se crearon los accesos directos.
+    pub shortcuts: bool,
     pub stop_hotkey: Option<Hotkey>,
     pub sounds: Vec<Entry>,
 }
@@ -99,6 +101,7 @@ impl Default for Settings {
             english: false,
             keep_open: false,
             window: None,
+            shortcuts: false,
             stop_hotkey: Some(Hotkey::default_stop()),
             sounds: Vec::new(),
         }

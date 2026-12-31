@@ -29,7 +29,7 @@ use super::{
     app::{App, Edit, Event, Link, Screen, Target, View},
     filter,
     keys::{self, Capture},
-    system,
+    shortcut, system,
     updater::{self, AutoUpdate},
 };
 
@@ -152,6 +152,13 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     connect_tray(&window, &tray, &events);
     connect_callbacks(&window, &events);
     handle_window_events(&window, &events);
+
+    let (sender, first) = (events.clone(), !settings.shortcuts);
+    thread::spawn(move || {
+        if shortcut::prepare(first) && first {
+            let _ = sender.send(Event::Shortcuts);
+        }
+    });
 
     let app = App::new(library, WindowScreen(window.as_weak()), events.clone());
     let worker = thread::spawn(move || app.run(incoming));

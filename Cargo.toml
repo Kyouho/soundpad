@@ -1,6 +1,6 @@
 [package]
 name = "soundpad"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Soundpad ligero para Windows"
 repository = "https://github.com/Kyouho/soundpad"
@@ -35,7 +35,7 @@ cpal = { version = "0.18.2", features = ["realtime"] }
 # El cifrado de Windows, en vez de incluir otro.
 ureq = { version = "3.6.1", default-features = false, features = ["native-tls-no-default"] }
 rfd = { version = "0.18.0", default-features = false }
-windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Com_StructuredStorage"] }
+windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
 # La pide la macro `implement` de `windows`.
 windows-core = "0.62.2"
 windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Foundation", "Win32_Security", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Registry"] }

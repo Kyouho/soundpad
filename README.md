@@ -16,6 +16,8 @@ Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 Abajo a la izquierda se cambia el idioma (español o inglés) y el modo oscuro.
 
+La primera vez crea un acceso directo en el escritorio y otro en el menú Inicio. Si los borras no vuelven, y si mueves el programa a otra carpeta se corrigen al abrirlo.
+
 ### Tenerlo siempre listo
 
 Los atajos solo funcionan con el programa abierto. En "Ajustes" hay dos opciones, apagadas al principio: **Iniciar con Windows**, que lo abre sin ventana, y **Seguir abierta al cerrar la ventana**, que lo deja junto al reloj. Desde ese icono se abre, se detienen los sonidos o se cierra del todo.
