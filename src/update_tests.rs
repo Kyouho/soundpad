@@ -215,3 +215,8 @@ fn installs_over_the_same_file() {
     let backup = dir.path().join("actualizacion").join(BACKUP);
     assert_eq!(fs::read(backup).unwrap(), b"el anterior, mas largo");
 }
+
+#[test]
+fn the_published_key_is_valid() {
+    PublicKey::from_base64(KEY.lines().nth(1).unwrap()).unwrap();
+}
