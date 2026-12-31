@@ -137,8 +137,11 @@ try {
         Set-Lista $clave $ValorModo $variante[1]
         $clave.Close()
         Restart-Audio
-        $salida = @(& $Prueba --probar-filtro)
-        $codigo = $LASTEXITCODE
+        # El soundpad no es de consola: PowerShell solo lo espera y lo escucha si
+        # su salida va a otra orden.
+        $global:LASTEXITCODE = 3
+        $salida = @(& $Prueba --probar-filtro | ForEach-Object { $_ })
+        $codigo = $global:LASTEXITCODE
         $salida | Out-Host
         Write-Host "Prueba: $codigo"
         # Vale si llega en todos los modos; la última, si al menos no rompe nada.

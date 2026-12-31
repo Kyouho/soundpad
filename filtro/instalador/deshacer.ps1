@@ -81,7 +81,7 @@ if ($fallos.Count) {
     Write-Host 'Reinicia el PC y vuelve a ejecutarlo.'
 } else {
     # Lo último, para poder repetir si algo falla.
-    foreach ($nombre in 'soundpad_filtro.dll', 'estado.json') {
+    foreach ($nombre in 'soundpad_filtro.dll', 'comun.ps1', 'deshacer.ps1', 'estado.json') {
         Remove-Item -LiteralPath (Join-Path $Destino $nombre) -Force -ErrorAction SilentlyContinue
     }
     Write-Host 'Listo: el filtro ya no está y Windows quedó como antes.' -ForegroundColor Green
