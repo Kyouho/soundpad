@@ -59,6 +59,7 @@ fn main() {
             hotkey_rejected: i == 2,
             volume: 100.0 - i as f32 * 5.0,
             playing: matches!(i, 1 | 3),
+            paused: i == 3 || state == "pausa",
         })
         .collect();
     let empty = matches!(state, "vacio" | "error");
@@ -78,6 +79,11 @@ fn main() {
     backend.set_protect_mic(true);
     backend.set_mic_level(82.0);
     backend.set_stop_hotkey("Ctrl+Shift+Retroceso".into());
+    backend.set_any_playing(!empty);
+    if state == "pausa" {
+        backend.set_all_paused(true);
+        backend.set_pause_hotkey("Pausa".into());
+    }
     if state == "grabar" {
         backend.set_capturing("Bocina de fútbol".into());
         backend.set_notice(SharedString::from("Ese atajo ya lo usa \"Aplausos\"."));

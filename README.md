@@ -12,6 +12,8 @@ Los demás programas siguen usando tu micrófono normal: no hay que elegir nada 
 
 Para cambiar un atajo, púlsalo en la lista y teclea el nuevo. Los primeros nueve sonidos reciben los atajos `Ctrl+Shift+1` a `Ctrl+Shift+9`, y `Ctrl+Shift+Retroceso` detiene todo.
 
+Encima de la lista están **Pausar** y **Detener todo**, cada uno con su tecla al lado: tócala para cambiarla. La de pausar viene sin poner; si la pulsas otra vez, los sonidos siguen donde iban. Funcionan desde cualquier programa. Lo que pongas a sonar durante la pausa se oye normal.
+
 Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 Abajo a la izquierda se cambia el idioma (español o inglés) y el modo oscuro.

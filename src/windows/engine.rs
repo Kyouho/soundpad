@@ -74,6 +74,13 @@ impl Engine {
         }
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        self.feeder.set_paused(paused);
+        if let Some(monitor) = &mut self.monitor {
+            monitor.handle.set_paused(paused);
+        }
+    }
+
     pub fn set_volume(&self, percent: u8) {
         self.feeder.set_volume(percent.into());
     }

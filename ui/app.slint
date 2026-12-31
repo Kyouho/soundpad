@@ -13,6 +13,7 @@ export struct SoundRow {
     hotkey-rejected: bool,
     volume: float,
     playing: bool,
+    paused: bool,
 }
 
 export { Theme, Lang }
@@ -41,7 +42,11 @@ export global Backend {
 
     in property <string> stop-hotkey;
     in property <bool> stop-hotkey-rejected;
-    /// Sonido cuyo atajo se graba; "*" es el de detener todo.
+    in property <string> pause-hotkey;
+    in property <bool> pause-hotkey-rejected;
+    in property <bool> any-playing;
+    in property <bool> all-paused;
+    /// Sonido cuyo atajo se graba; "*" es el de detener todo y "|" el de pausar.
     in-out property <string> capturing;
 
     /// Diálogo para añadir un link, y cómo va.
@@ -73,6 +78,7 @@ export global Backend {
     callback update();
     callback play(string);
     callback stop();
+    callback pause();
     callback add();
     callback remove(string);
     callback search(string);
@@ -284,6 +290,43 @@ component Sidebar inherits Rectangle {
     }
 }
 
+/// Un botón con la tecla que hace lo mismo desde cualquier programa.
+component PlaybackControl inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <string> id;
+    in property <string> hotkey;
+    in property <bool> rejected;
+    callback clicked;
+    spacing: 8px;
+    Button {
+        text: root.text;
+        icon: root.icon;
+        kind: ButtonKind.outline;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        HotkeyBadge {
+            hotkey: root.hotkey;
+            unset: Lang.t("Poner tecla", "Set a key");
+            base: Theme.paper;
+            rejected: root.rejected;
+            capturing: Backend.capturing == root.id;
+            clicked => { Backend.toggle-capture(root.id); }
+        }
+    }
+    if Backend.capturing == root.id && root.hotkey != "": VerticalLayout {
+        alignment: center;
+        Button {
+            text: Lang.t("Quitar", "Remove");
+            clicked => { Backend.clear-hotkey(root.id); }
+        }
+    }
+}
+
 component SoundItem inherits Rectangle {
     in property <SoundRow> sound;
     in property <bool> last;
@@ -325,7 +368,7 @@ component SoundItem inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 8px;
                     Text {
-                        text: Lang.t("Sonando", "Playing");
+                        text: root.sound.paused ? Lang.t("En pausa", "Paused") : Lang.t("Sonando", "Playing");
                         color: Theme.surface-alt;
                         font-size: 12px;
                         font-weight: 500;
@@ -909,21 +952,6 @@ export component MainWindow inherits Window {
                     text <=> Backend.query;
                     edited(text) => { Backend.search(text); }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    HotkeyBadge {
-                        hotkey: Backend.stop-hotkey;
-                        base: Theme.paper;
-                        rejected: Backend.stop-hotkey-rejected;
-                        capturing: Backend.capturing == "*";
-                        clicked => { Backend.toggle-capture("*"); }
-                    }
-                }
-                Button {
-                    text: Lang.t("Detener todo", "Stop all");
-                    kind: ButtonKind.outline;
-                    clicked => { Backend.stop(); }
-                }
                 IconButton {
                     label: Lang.t("Añadir desde un link", "Add from a link");
                     icon: Icons.link;
@@ -939,6 +967,28 @@ export component MainWindow inherits Window {
                     icon: Icons.plus;
                     kind: ButtonKind.filled;
                     clicked => { Backend.add(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 24px;
+                alignment: start;
+                PlaybackControl {
+                    text: Backend.all-paused ? Lang.t("Seguir", "Resume") : Lang.t("Pausar", "Pause");
+                    icon: Backend.all-paused ? Icons.play : Icons.pause;
+                    enabled: Backend.any-playing;
+                    id: "|";
+                    hotkey: Backend.pause-hotkey;
+                    rejected: Backend.pause-hotkey-rejected;
+                    clicked => { Backend.pause(); }
+                }
+                PlaybackControl {
+                    text: Lang.t("Detener todo", "Stop all");
+                    icon: Icons.stop;
+                    id: "*";
+                    hotkey: Backend.stop-hotkey;
+                    rejected: Backend.stop-hotkey-rejected;
+                    clicked => { Backend.stop(); }
                 }
             }
 

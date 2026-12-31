@@ -19,6 +19,14 @@ use crate::{
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOUND_VOLUME: u8 = 200;
 
+/// De quién es un atajo.
+#[derive(PartialEq)]
+enum Owner {
+    Stop,
+    Pause,
+    Sound(usize),
+}
+
 pub struct Library {
     dir: PathBuf,
     pub settings: Settings,
@@ -186,39 +194,67 @@ impl Library {
     pub fn set_hotkey(&mut self, index: usize, hotkey: Option<Hotkey>) -> Result<(), String> {
         self.entry(index)?;
         if let Some(owner) = hotkey.and_then(|h| self.hotkey_owner(h))
-            && owner != Some(index)
+            && owner != Owner::Sound(index)
         {
-            return Err(match owner {
-                Some(i) => used_by(&self.settings.sounds[i].name),
-                None => say!(
-                    "ese atajo ya lo usa detener todo",
-                    "that shortcut is already used by stop all"
-                ),
-            });
+            return Err(self.used_by(owner));
         }
         self.settings.sounds[index].hotkey = hotkey;
         self.save()
     }
 
     pub fn set_stop_hotkey(&mut self, hotkey: Option<Hotkey>) -> Result<(), String> {
-        if let Some(Some(owner)) = hotkey.and_then(|h| self.hotkey_owner(h)) {
-            return Err(used_by(&self.settings.sounds[owner].name));
+        if let Some(owner) = hotkey.and_then(|h| self.hotkey_owner(h))
+            && owner != Owner::Stop
+        {
+            return Err(self.used_by(owner));
         }
         self.settings.stop_hotkey = hotkey;
         self.save()
     }
 
-    /// `Some(Some(i))` si es del sonido `i`; `Some(None)` si es el de detener.
-    fn hotkey_owner(&self, hotkey: Hotkey) -> Option<Option<usize>> {
+    pub fn set_pause_hotkey(&mut self, hotkey: Option<Hotkey>) -> Result<(), String> {
+        if let Some(owner) = hotkey.and_then(|h| self.hotkey_owner(h))
+            && owner != Owner::Pause
+        {
+            return Err(self.used_by(owner));
+        }
+        self.settings.pause_hotkey = hotkey;
+        self.save()
+    }
+
+    fn hotkey_owner(&self, hotkey: Hotkey) -> Option<Owner> {
         if self.settings.stop_hotkey == Some(hotkey) {
-            return Some(None);
+            return Some(Owner::Stop);
+        }
+        if self.settings.pause_hotkey == Some(hotkey) {
+            return Some(Owner::Pause);
         }
         let position = self
             .settings
             .sounds
             .iter()
             .position(|s| s.hotkey == Some(hotkey));
-        position.map(Some)
+        position.map(Owner::Sound)
+    }
+
+    fn used_by(&self, owner: Owner) -> String {
+        match owner {
+            Owner::Stop => say!(
+                "ese atajo ya lo usa detener todo",
+                "that shortcut is already used by stop all"
+            ),
+            Owner::Pause => say!(
+                "ese atajo ya lo usa pausar",
+                "that shortcut is already used by pause"
+            ),
+            Owner::Sound(index) => {
+                let name = &self.settings.sounds[index].name;
+                say!(
+                    "ese atajo ya lo usa \"{name}\"",
+                    "that shortcut is already used by \"{name}\""
+                )
+            }
+        }
     }
 
     fn remember(&mut self, file: String, sound: Sound) {
@@ -228,13 +264,6 @@ impl Library {
             total -= self.cache.remove(0).1.bytes();
         }
     }
-}
-
-fn used_by(name: &str) -> String {
-    say!(
-        "ese atajo ya lo usa \"{name}\"",
-        "that shortcut is already used by \"{name}\""
-    )
 }
 
 /// El nombre, sin lo que Windows no admite en un archivo.
@@ -333,6 +362,13 @@ mod tests {
         assert!(library.set_stop_hotkey(Hotkey::default_for(0)).is_err());
         assert!(library.set_stop_hotkey("F6".parse().ok()).is_ok());
         assert!(library.set_hotkey(1, "F5".parse().ok()).is_ok());
+        for taken in ["F5", "F6"] {
+            assert!(library.set_pause_hotkey(taken.parse().ok()).is_err());
+        }
+        assert!(library.set_pause_hotkey("Pausa".parse().ok()).is_ok());
+        assert!(library.set_pause_hotkey("Pausa".parse().ok()).is_ok());
+        assert!(library.set_stop_hotkey("Pausa".parse().ok()).is_err());
+        assert!(library.set_hotkey(0, "Pausa".parse().ok()).is_err());
     }
 
     #[test]

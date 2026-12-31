@@ -42,6 +42,8 @@ const WAVE_BARS: usize = 128;
 pub enum Event {
     Play(String),
     Stop,
+    /// Pausar lo que suena; si ya todo está en pausa, seguir.
+    Pause,
     Add(Vec<PathBuf>),
     /// Bajar el sonido de un link. Lo segundo es el nombre, que puede ir vacío.
     AddLink(String, String),
@@ -88,6 +90,7 @@ pub enum Event {
 #[derive(Clone, PartialEq)]
 pub enum Target {
     Stop,
+    Pause,
     Sound(String),
 }
 
@@ -104,6 +107,8 @@ pub struct View {
     pub monitor_problem: String,
     pub stop_hotkey: String,
     pub stop_hotkey_rejected: bool,
+    pub pause_hotkey: String,
+    pub pause_hotkey_rejected: bool,
     pub capturing: Option<Target>,
 }
 
@@ -114,6 +119,24 @@ pub struct SoundView {
     pub hotkey_rejected: bool,
     pub volume: u8,
     pub playing: bool,
+    pub paused: bool,
+}
+
+/// Hasta cuándo suena un sonido.
+#[derive(Clone, Copy)]
+enum Playing {
+    Until(Instant),
+    /// En pausa, con lo que le falta.
+    Paused(Duration),
+}
+
+impl Playing {
+    fn end(self) -> Option<Instant> {
+        match self {
+            Self::Until(end) => Some(end),
+            Self::Paused(_) => None,
+        }
+    }
 }
 
 /// Cómo va la descarga de un link.
@@ -140,8 +163,8 @@ pub enum Edit {
 
 pub trait Screen {
     fn show(&self, view: View);
-    /// Sonidos que se oyen ahora mismo.
-    fn playing(&self, ids: Vec<String>);
+    /// Sonidos que están sonando, y si están en pausa.
+    fn playing(&self, sounds: Vec<(String, bool)>);
     fn notice(&self, message: String);
     fn link(&self, state: Link);
     fn edit(&self, state: Edit);
@@ -164,8 +187,7 @@ pub struct App<S> {
     registered: Vec<(Target, bool)>,
     capturing: Option<Target>,
     engine: Option<Engine>,
-    /// Cuándo termina cada sonido que está sonando.
-    playing: HashMap<String, Instant>,
+    playing: HashMap<String, Playing>,
     /// Presente mientras se protege el volumen del micrófono.
     mic_level: Option<MicLevel>,
     problem: Option<StartError>,
@@ -219,7 +241,11 @@ impl<S: Screen> App<S> {
                 self.unsaved.then_some(SAVE_DELAY),
                 (self.engine.is_none() && !self.busy).then_some(RETRY),
                 self.mic_level_pending().then_some(RETRY),
-                self.playing.values().min().map(|end| *end - now),
+                self.playing
+                    .values()
+                    .filter_map(|p| p.end())
+                    .min()
+                    .map(|end| end.saturating_duration_since(now)),
             ];
             let event = match wait.into_iter().flatten().min() {
                 Some(wait) => incoming.recv_timeout(wait),
@@ -257,6 +283,7 @@ impl<S: Screen> App<S> {
         match event {
             Event::Play(id) => self.play(&id)?,
             Event::Stop => self.stop(),
+            Event::Pause => self.pause(),
             Event::Add(paths) => self.add(paths),
             Event::AddLink(url, name) => self.start_link(url, name),
             Event::CancelLink => self.cancel_link(),
@@ -360,6 +387,7 @@ impl<S: Screen> App<S> {
             Event::Pressed(id) => match self.registered.get(id).cloned() {
                 Some((Target::Sound(sound), _)) => self.play(&sound)?,
                 Some((Target::Stop, _)) => self.stop(),
+                Some((Target::Pause, _)) => self.pause(),
                 None => {}
             },
             Event::Captured(hotkey) => {
@@ -490,7 +518,7 @@ impl<S: Screen> App<S> {
         let end = Instant::now() + sound.duration();
         engine.play(sound_key(id), sound, gain);
         let mut playing = self.playing.clone();
-        playing.insert(id.to_owned(), end);
+        playing.insert(id.to_owned(), Playing::Until(end));
         self.set_playing(playing);
         Ok(())
     }
@@ -502,18 +530,44 @@ impl<S: Screen> App<S> {
         self.set_playing(HashMap::new());
     }
 
+    fn pause(&mut self) {
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
+        let now = Instant::now();
+        let pausing = self.playing.values().any(|p| p.end().is_some());
+        engine.set_paused(pausing);
+        let mut playing = self.playing.clone();
+        for sound in playing.values_mut() {
+            *sound = match *sound {
+                Playing::Until(end) if pausing => {
+                    Playing::Paused(end.saturating_duration_since(now))
+                }
+                Playing::Paused(left) if !pausing => Playing::Until(now + left),
+                same => same,
+            };
+        }
+        self.set_playing(playing);
+    }
+
     fn drop_finished(&mut self) {
         let now = Instant::now();
-        if self.playing.values().any(|end| *end <= now) {
+        let finished = |p: &Playing| p.end().is_some_and(|end| end <= now);
+        if self.playing.values().any(finished) {
             let mut playing = self.playing.clone();
-            playing.retain(|_, end| *end > now);
+            playing.retain(|_, p| !finished(p));
             self.set_playing(playing);
         }
     }
 
-    fn set_playing(&mut self, playing: HashMap<String, Instant>) {
+    fn set_playing(&mut self, playing: HashMap<String, Playing>) {
         self.playing = playing;
-        self.screen.playing(self.playing.keys().cloned().collect());
+        let sounds = self.playing.iter();
+        self.screen.playing(
+            sounds
+                .map(|(id, p)| (id.clone(), p.end().is_none()))
+                .collect(),
+        );
     }
 
     fn add(&mut self, paths: Vec<PathBuf>) {
@@ -658,6 +712,7 @@ impl<S: Screen> App<S> {
     fn assign(&mut self, target: &Target, hotkey: Option<Hotkey>) -> Result<(), String> {
         match target {
             Target::Stop => self.library.set_stop_hotkey(hotkey),
+            Target::Pause => self.library.set_pause_hotkey(hotkey),
             Target::Sound(id) => {
                 let index = self.index(id)?;
                 self.library.set_hotkey(index, hotkey)
@@ -678,6 +733,7 @@ impl<S: Screen> App<S> {
         let (targets, hotkeys): (Vec<_>, Vec<_>) = sounds
             .filter_map(|s| Some((Target::Sound(s.file.clone()), s.hotkey?)))
             .chain(settings.stop_hotkey.map(|hotkey| (Target::Stop, hotkey)))
+            .chain(settings.pause_hotkey.map(|hotkey| (Target::Pause, hotkey)))
             .unzip();
         self.capturing = None;
         let rejected = self.hotkeys.set(hotkeys);
@@ -711,6 +767,7 @@ impl<S: Screen> App<S> {
                     hotkey_rejected: rejected(Target::Sound(sound.file.clone())),
                     volume: sound.volume,
                     playing: self.playing.contains_key(&sound.file),
+                    paused: matches!(self.playing.get(&sound.file), Some(Playing::Paused(_))),
                 })
                 .collect(),
             connected: engine.is_some(),
@@ -741,6 +798,8 @@ impl<S: Screen> App<S> {
                 .unwrap_or_default(),
             stop_hotkey: text(settings.stop_hotkey),
             stop_hotkey_rejected: rejected(Target::Stop),
+            pause_hotkey: text(settings.pause_hotkey),
+            pause_hotkey_rejected: rejected(Target::Pause),
             capturing: self.capturing.clone(),
         });
     }

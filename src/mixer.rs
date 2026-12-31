@@ -32,6 +32,8 @@ enum Command {
     /// Volumen nuevo de un sonido que ya suena.
     Gain(u64, f32),
     StopAll,
+    /// Congela lo que suena ahora, o lo deja seguir.
+    Pause(bool),
 }
 
 struct Voice {
@@ -44,12 +46,18 @@ struct Voice {
     gain: f32,
     /// Volumen al que se acerca poco a poco.
     target: f32,
-    /// 1 mientras suena; baja a 0 al detenerlo.
+    /// 1 mientras suena; baja a 0 al detenerlo o pausarlo.
     fade: f32,
     stopping: bool,
+    paused: bool,
 }
 
 impl Voice {
+    /// En pausa y ya en silencio: espera sin avanzar.
+    fn is_frozen(&self) -> bool {
+        self.paused && !self.stopping && self.fade <= 0.0
+    }
+
     fn sample(&self) -> Option<f32> {
         let samples = &self.sound.samples;
         let index = self.pos as usize;
@@ -109,6 +117,11 @@ impl MixerHandle {
         let _ = self.commands.push(Command::StopAll);
     }
 
+    /// Los sonidos que empiecen después no se ven afectados.
+    pub fn set_paused(&mut self, paused: bool) {
+        let _ = self.commands.push(Command::Pause(paused));
+    }
+
     pub fn set_volume(&self, percent: u16) {
         self.volume.store(loudness(percent).to_bits(), Relaxed);
     }
@@ -147,9 +160,9 @@ impl Mixer {
         (mixer, handle)
     }
 
-    /// No suena nada ni hay órdenes pendientes.
+    /// No suena nada, salvo lo que esté en pausa, ni hay órdenes pendientes.
     pub fn is_idle(&self) -> bool {
-        self.voices.is_empty() && self.commands.is_empty()
+        self.voices.iter().all(Voice::is_frozen) && self.commands.is_empty()
     }
 
     /// Llena un búfer intercalado con la mezcla.
@@ -179,6 +192,7 @@ impl Mixer {
                         target: gain,
                         fade: 1.0,
                         stopping: false,
+                        paused: false,
                     });
                 }
                 Command::Gain(id, gain) => {
@@ -186,6 +200,7 @@ impl Mixer {
                         voice.target = gain;
                     }
                 }
+                Command::Pause(paused) => self.voices.iter_mut().for_each(|v| v.paused = paused),
                 Command::StopAll => self.voices.iter_mut().for_each(|v| v.stopping = true),
             }
         }
@@ -202,6 +217,10 @@ impl Mixer {
             let slope = (volume - start) / block.len().max(1) as f32;
             self.current_volume = volume;
             self.voices.retain_mut(|voice| {
+                if voice.is_frozen() {
+                    voice.gain = voice.target;
+                    return true;
+                }
                 let change = (voice.target - voice.gain) / block.len().max(1) as f32;
                 for (i, mix) in block.iter_mut().enumerate() {
                     let Some(sample) = voice.sample() else {
@@ -210,11 +229,14 @@ impl Mixer {
                     *mix += sample * voice.gain * voice.fade * (start + slope * i as f32);
                     voice.gain += change;
                     voice.pos += voice.step;
-                    if voice.stopping {
-                        voice.fade -= fade_step;
+                    if voice.stopping || voice.paused {
+                        voice.fade = (voice.fade - fade_step).max(0.0);
                         if voice.fade <= 0.0 {
-                            return false;
+                            voice.gain = voice.target;
+                            return !voice.stopping;
                         }
+                    } else if voice.fade < 1.0 {
+                        voice.fade = (voice.fade + fade_step).min(1.0);
                     }
                 }
                 voice.gain = voice.target;
@@ -326,6 +348,49 @@ mod tests {
         mixer.render(&mut out);
         assert!(max_jump(&out) < 0.01);
         assert_eq!(out[999], 0.0);
+        assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn pauses_and_continues_where_it_was() {
+        let (mut mixer, mut handle) = Mixer::new(48_000, 1, 100);
+        handle.play(1, constant(0.4, 3_000), 1.0);
+        let mut out = vec![0.0; 1_000];
+        mixer.render(&mut out);
+        handle.set_paused(true);
+        assert!(!mixer.is_idle());
+        mixer.render(&mut out);
+        assert!(max_jump(&out) < 0.01 && out[999] == 0.0);
+        assert!(mixer.is_idle() && mixer.voices.len() == 1);
+        let position = mixer.voices[0].pos;
+        for _ in 0..10 {
+            mixer.render(&mut out);
+        }
+        assert_eq!(mixer.voices[0].pos, position);
+
+        // Lo que empieza en plena pausa sí suena.
+        handle.play(2, constant(0.2, 500), 1.0);
+        mixer.render(&mut out);
+        assert!((out[400] - 0.2).abs() < 1e-3 && mixer.is_idle());
+
+        handle.set_paused(false);
+        mixer.render(&mut out);
+        assert!(max_jump(&out) < 0.01 && (out[999] - 0.4).abs() < 1e-3);
+        mixer.render(&mut out);
+        assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn stops_what_was_paused() {
+        let (mut mixer, mut handle) = Mixer::new(48_000, 1, 100);
+        handle.play(1, constant(0.4, 48_000), 1.0);
+        let mut out = vec![0.0; 1_000];
+        mixer.render(&mut out);
+        handle.set_paused(true);
+        mixer.render(&mut out);
+        handle.stop_all();
+        mixer.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0));
         assert!(mixer.voices.is_empty());
     }
 

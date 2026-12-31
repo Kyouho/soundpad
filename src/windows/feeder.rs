@@ -73,6 +73,11 @@ impl Feeder {
         self.wake();
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        self.mixer.set_paused(paused);
+        self.wake();
+    }
+
     pub fn set_volume(&self, percent: u16) {
         self.mixer.set_volume(percent);
     }
