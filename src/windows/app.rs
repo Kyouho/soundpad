@@ -65,6 +65,8 @@ pub enum Event {
     Dark(bool),
     English(bool),
     KeepOpen(bool),
+    /// Quedaron hechos los accesos directos.
+    Shortcuts,
     /// Ancho, alto y si está maximizada.
     Resized(u32, u32, bool),
     ProtectMic(bool),
@@ -349,6 +351,10 @@ impl<S: Screen> App<S> {
                     self.library.settings.window = Some(size);
                     self.unsaved = true;
                 }
+            }
+            Event::Shortcuts => {
+                self.library.settings.shortcuts = true;
+                self.unsaved = true;
             }
             Event::ProtectMic(on) => {
                 self.library.settings.protect_mic = on;

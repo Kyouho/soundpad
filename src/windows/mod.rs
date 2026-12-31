@@ -7,6 +7,7 @@ mod hotkeys;
 mod job;
 mod keys;
 mod mic_level;
+mod shortcut;
 pub mod system;
 pub mod ui;
 pub mod updater;
