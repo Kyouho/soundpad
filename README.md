@@ -16,6 +16,10 @@ Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 Abajo a la izquierda se cambia el idioma (español o inglés) y el modo oscuro.
 
+### Recortar un sonido
+
+El botón de las tijeras abre un editor pequeño: arrastra los extremos sobre la onda para elegir desde dónde y hasta dónde suena, y afina con − y +. "Escuchar" suena solo en tus auriculares, no por el micrófono. El archivo no cambia, así que "Usar completo" lo deja como estaba.
+
 ### Sonidos desde un link
 
 El botón del eslabón baja el sonido de un video o audio de TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud y muchos otros sitios, de hasta 5 minutos. Los links privados o que piden una cuenta no sirven. Baja solo lo que tengas permiso de usar.

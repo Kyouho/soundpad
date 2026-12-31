@@ -33,6 +33,9 @@ pub struct Entry {
     pub file: String,
     pub volume: u8,
     pub hotkey: Option<Hotkey>,
+    /// Desde dónde y hasta dónde suena, en milisegundos. Sin final, hasta que acabe.
+    pub start: u32,
+    pub end: Option<u32>,
 }
 
 /// Lo que falte en ajustes de otra versión, para no darlos por dañados.
@@ -43,6 +46,8 @@ impl Default for Entry {
             file: String::new(),
             volume: 100,
             hotkey: None,
+            start: 0,
+            end: None,
         }
     }
 }
@@ -109,6 +114,8 @@ mod tests {
                 file: "Risa.mp3".into(),
                 volume: 120,
                 hotkey: Hotkey::default_for(0),
+                start: 1_500,
+                end: Some(4_000),
             }],
             ..Settings::default()
         };
@@ -148,5 +155,9 @@ mod tests {
         assert!(!damaged);
         assert_eq!(settings.sounds[0].file, "Risa.mp3");
         assert_eq!(settings.sounds[0].volume, 100);
+        assert_eq!(
+            (settings.sounds[0].start, settings.sounds[0].end),
+            (0, None)
+        );
     }
 }

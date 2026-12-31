@@ -16,6 +16,7 @@ pub const EXTENSIONS: [&str; 10] = [
     "mp3", "mpeg", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm",
 ];
 pub(crate) const MAX_SECONDS: usize = 5 * 60;
+const CUT_FADE_MS: usize = 5;
 
 /// Sonido en memoria: mono de 16 bits, a su frecuencia original.
 pub struct Clip {
@@ -33,6 +34,57 @@ impl Clip {
     /// Hay videos con una pista de audio vacía.
     pub fn is_silent(&self) -> bool {
         self.samples.iter().all(|s| s.unsigned_abs() < 50)
+    }
+
+    pub fn millis(&self) -> u32 {
+        self.duration().as_millis() as u32
+    }
+
+    /// Solo el trozo entre esos milisegundos. Donde corta, funde un instante para
+    /// que no se oiga un chasquido.
+    pub fn cut(&self, start: u32, end: Option<u32>) -> Clip {
+        let total = self.samples.len();
+        let at = |ms: u32| (ms as u64 * self.rate as u64 / 1000).min(total as u64) as usize;
+        let end = end.map_or(total, at);
+        let start = at(start);
+        // Si no queda nada, por ejemplo porque cambió el archivo, suena entero.
+        let (start, end) = if start < end {
+            (start, end)
+        } else {
+            (0, total)
+        };
+        let mut samples: Box<[i16]> = self.samples[start..end].into();
+        let fade = (self.rate as usize * CUT_FADE_MS / 1000).min(samples.len() / 2);
+        let soften = |(i, sample): (usize, &mut i16)| {
+            *sample = (*sample as f32 * i as f32 / fade as f32) as i16;
+        };
+        if start > 0 {
+            samples.iter_mut().take(fade).enumerate().for_each(soften);
+        }
+        if end < total {
+            samples
+                .iter_mut()
+                .rev()
+                .take(fade)
+                .enumerate()
+                .for_each(soften);
+        }
+        Clip {
+            samples,
+            rate: self.rate,
+        }
+    }
+
+    /// Altura de la onda en `count` partes iguales; 1 es la más alta.
+    pub fn peaks(&self, count: usize) -> Vec<f32> {
+        let total = self.samples.len();
+        let peak = |i: usize| {
+            let part = &self.samples[i * total / count..(i + 1) * total / count];
+            part.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32
+        };
+        let peaks: Vec<f32> = (0..count).map(peak).collect();
+        let highest = peaks.iter().fold(1.0, |a: f32, b| a.max(*b));
+        peaks.into_iter().map(|p| p / highest).collect()
     }
 
     pub fn bytes(&self) -> usize {
@@ -175,6 +227,38 @@ pub(crate) mod tests {
         assert_eq!((clip.rate, clip.samples.len()), (44_100, 44_100));
         assert!((clip.samples.iter().max().unwrap() - 8_000).abs() < 10);
         assert!((zero_crossings(&clip) as i32 - 880).abs() <= 2);
+    }
+
+    #[test]
+    fn cuts_without_clicks() {
+        let clip = Clip {
+            samples: vec![10_000; 1_000].into(),
+            rate: 1_000,
+        };
+        let cut = clip.cut(200, Some(700));
+        assert_eq!(cut.samples.len(), 500);
+        assert_eq!((cut.samples[0], cut.samples[499]), (0, 0));
+        assert_eq!((cut.samples[5], cut.samples[494]), (10_000, 10_000));
+        // Donde no se cortó, queda igual.
+        let whole = clip.cut(0, None);
+        assert_eq!((whole.samples[0], whole.samples[999]), (10_000, 10_000));
+        // Fuera del audio, suena entero.
+        assert_eq!(clip.cut(5_000, None).samples.len(), 1_000);
+        assert_eq!(clip.cut(500, Some(400)).samples.len(), 1_000);
+        assert_eq!(clip.cut(900, Some(9_000)).samples.len(), 100);
+    }
+
+    #[test]
+    fn peaks_follow_the_sound() {
+        let mut samples = vec![0; 100];
+        samples[60] = -8_000;
+        samples[90] = 4_000;
+        let clip = Clip {
+            samples: samples.into(),
+            rate: 100,
+        };
+        assert_eq!(clip.peaks(4), [0.0, 0.0, 1.0, 0.5]);
+        assert_eq!(clip.peaks(300).len(), 300);
     }
 
     /// Necesita ffmpeg; sin él se omite.

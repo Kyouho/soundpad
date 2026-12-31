@@ -50,6 +50,22 @@ export global Backend {
     in-out property <string> link-status;
     in-out property <string> link-error;
 
+    /// Sonido abierto en el editor; vacío si está cerrado. Tiempos en milisegundos.
+    in-out property <string> edit-id;
+    in-out property <string> edit-name;
+    /// 0 mientras se lee el archivo.
+    in-out property <int> edit-length;
+    in-out property <[float]> edit-peaks;
+    in-out property <int> edit-start;
+    in-out property <int> edit-end;
+    in-out property <bool> edit-playing;
+    in-out property <string> edit-error;
+
+    callback load-edit(string);
+    callback preview(int, int);
+    callback stop-preview();
+    callback save-edit(int, int);
+    callback close-edit();
     callback set-dark(bool);
     callback set-english(bool);
     callback add-link(string, string);
@@ -71,6 +87,18 @@ export global Backend {
     callback clear-hotkey(string);
     callback install-filter();
     callback remove-filter();
+
+    public function open-edit(id: string, name: string) {
+        root.edit-name = name;
+        root.edit-length = 0;
+        root.edit-peaks = [];
+        root.edit-start = 0;
+        root.edit-end = 0;
+        root.edit-playing = false;
+        root.edit-error = "";
+        root.edit-id = id;
+        root.load-edit(id);
+    }
 
     public function toggle-capture(id: string) {
         if (root.capturing == id) {
@@ -341,11 +369,18 @@ component SoundItem inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton {
-                label: Lang.t("Borrar ", "Delete ") + root.sound.name;
-                icon: Icons.trash;
-                hover-ink: Theme.ember;
-                clicked => { root.confirming = true; }
+            HorizontalLayout {
+                IconButton {
+                    label: Lang.t("Recortar ", "Trim ") + root.sound.name;
+                    icon: Icons.scissors;
+                    clicked => { Backend.open-edit(root.sound.id, root.sound.name); }
+                }
+                IconButton {
+                    label: Lang.t("Borrar ", "Delete ") + root.sound.name;
+                    icon: Icons.trash;
+                    hover-ink: Theme.ember;
+                    clicked => { root.confirming = true; }
+                }
             }
         }
     }
@@ -578,12 +613,273 @@ component AddLink inherits Rectangle {
     init => { link.focus-input(); }
 }
 
+/// Un extremo del trozo elegido, con botones para afinarlo.
+component CutPoint inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> value;
+    in property <bool> enabled;
+    callback nudged(int);
+    spacing: 4px;
+    alignment: start;
+
+    pure function two(number: int) -> string {
+        number < 10 ? "0" + number : "" + number
+    }
+
+    pure function time(ms: int) -> string {
+        floor(ms / 60000) + ":" + root.two(floor(mod(ms, 60000) / 1000)) + "." + root.two(floor(mod(ms, 1000) / 10))
+    }
+
+    Label {
+        text: root.label;
+        color: Theme.mid-gray;
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: root.label + Lang.t(": un poco antes", ": a bit earlier");
+            icon: Icons.minus;
+            clicked => { if (root.enabled) { root.nudged(-50); } }
+        }
+    }
+    Label {
+        width: 62px;
+        text: root.time(root.value);
+        font-weight: 500;
+        horizontal-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: root.label + Lang.t(": un poco después", ": a bit later");
+            icon: Icons.plus;
+            clicked => { if (root.enabled) { root.nudged(50); } }
+        }
+    }
+}
+
+/// Elige desde dónde y hasta dónde suena un sonido.
+component Editor inherits Rectangle {
+    callback close;
+    background: Theme.scrim;
+
+    property <int> length: Backend.edit-length;
+    property <bool> ready: root.length > 0;
+    /// Lo mínimo que puede durar el trozo.
+    property <int> shortest: min(100, root.length);
+    /// Por dónde va lo que se oye.
+    property <int> position;
+    property <duration> started;
+
+    function stop() {
+        if (Backend.edit-playing) {
+            Backend.edit-playing = false;
+            Backend.stop-preview();
+        }
+    }
+    function toggle() {
+        if (Backend.edit-playing) {
+            root.stop();
+        } else if (root.ready) {
+            Backend.edit-error = "";
+            root.position = Backend.edit-start;
+            root.started = animation-tick();
+            Backend.edit-playing = true;
+            Backend.preview(Backend.edit-start, Backend.edit-end);
+        }
+    }
+    function set-start(ms: int) {
+        root.stop();
+        Backend.edit-start = clamp(ms, 0, Backend.edit-end - root.shortest);
+    }
+    function set-end(ms: int) {
+        root.stop();
+        Backend.edit-end = clamp(ms, Backend.edit-start + root.shortest, root.length);
+    }
+
+    Timer {
+        interval: 30ms;
+        running: Backend.edit-playing;
+        triggered => {
+            root.position = Backend.edit-start + (animation-tick() - root.started) / 1ms;
+            if (root.position >= Backend.edit-end) {
+                Backend.edit-playing = false;
+            }
+        }
+    }
+
+    TouchArea { }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == " ") {
+                root.toggle();
+                return accept;
+            }
+            reject
+        }
+    }
+    init => { keys.focus(); }
+
+    Card {
+        width: 600px;
+        height: content.min-height;
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            Text {
+                text: Lang.t("Recortar \"", "Trim \"") + Backend.edit-name + "\"";
+                font-size: 18px;
+                font-weight: 600;
+                color: Theme.ink;
+                overflow: elide;
+            }
+            Text {
+                text: Lang.t("Arrastra los extremos para elegir la parte que suena. El archivo original no cambia.", "Drag the ends to choose the part that plays. The original file doesn't change.");
+                font-size: 14px;
+                color: Theme.mid-gray;
+                wrap: word-wrap;
+            }
+
+            wave := Rectangle {
+                height: 120px;
+                border-radius: 12px;
+                background: Theme.canvas;
+                /// Deja sitio a los extremos en los bordes.
+                property <length> margin: 8px;
+                property <length> span: self.width - 2 * self.margin;
+                property <length> from: self.margin + self.span * (Backend.edit-start / max(1, root.length));
+                property <length> to: self.margin + self.span * (Backend.edit-end / max(1, root.length));
+
+                if !root.ready: Text {
+                    text: Backend.edit-error != "" ? "" : Lang.t("Leyendo el audio…", "Reading the audio…");
+                    font-size: 14px;
+                    color: Theme.mid-gray;
+                }
+                if root.ready: Rectangle {
+                    for peak[i] in Backend.edit-peaks: Rectangle {
+                        property <length> step: wave.span / Backend.edit-peaks.length;
+                        property <length> middle: wave.margin + self.step * (i + 0.5);
+                        x: self.middle - self.width / 2;
+                        width: 2px;
+                        height: max(2px, 96px * peak);
+                        border-radius: 1px;
+                        background: self.middle >= wave.from && self.middle <= wave.to ? Theme.ink : Theme.mid-gray.with-alpha(0.35);
+                    }
+                    if Backend.edit-playing: Rectangle {
+                        x: wave.margin + wave.span * clamp(root.position / root.length, 0, 1) - 1px;
+                        width: 2px;
+                        background: Theme.ember;
+                    }
+                    for x in [wave.from, wave.to]: Rectangle {
+                        x: x - 5px;
+                        width: 10px;
+                        Rectangle {
+                            width: 2px;
+                            background: Theme.ink;
+                        }
+                        Rectangle {
+                            width: 10px;
+                            height: 32px;
+                            border-radius: 5px;
+                            background: Theme.paper;
+                            border-width: 2px;
+                            border-color: Theme.ink;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: ew-resize;
+                        property <bool> moving-end;
+                        function follow() {
+                            // De a una centésima de segundo.
+                            if (self.moving-end) {
+                                root.set-end(round((self.mouse-x - wave.margin) / wave.span * root.length / 10) * 10);
+                            } else {
+                                root.set-start(round((self.mouse-x - wave.margin) / wave.span * root.length / 10) * 10);
+                            }
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                // Mueve el extremo más cercano.
+                                self.moving-end = abs((self.mouse-x - wave.to) / 1px) < abs((self.mouse-x - wave.from) / 1px);
+                                self.follow();
+                            }
+                        }
+                        moved => { self.follow(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                CutPoint {
+                    label: Lang.t("Empieza", "Starts");
+                    value: Backend.edit-start;
+                    enabled: root.ready;
+                    nudged(ms) => { root.set-start(Backend.edit-start + ms); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                CutPoint {
+                    label: Lang.t("Termina", "Ends");
+                    value: Backend.edit-end;
+                    enabled: root.ready;
+                    nudged(ms) => { root.set-end(Backend.edit-end + ms); }
+                }
+            }
+
+            if Backend.edit-error != "": Text {
+                text: Backend.edit-error;
+                font-size: 14px;
+                color: Theme.ember;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: Backend.edit-playing ? Lang.t("Detener", "Stop") : Lang.t("Escuchar", "Listen");
+                    icon: Backend.edit-playing ? Icons.stop : Icons.play;
+                    kind: ButtonKind.outline;
+                    enabled: root.ready;
+                    clicked => { root.toggle(); }
+                }
+                Button {
+                    text: Lang.t("Usar completo", "Use it all");
+                    enabled: root.ready && (Backend.edit-start > 0 || Backend.edit-end < root.length);
+                    clicked => {
+                        root.stop();
+                        Backend.edit-start = 0;
+                        Backend.edit-end = root.length;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: Lang.t("Cancelar", "Cancel");
+                    clicked => { root.close(); }
+                }
+                Button {
+                    text: Lang.t("Guardar", "Save");
+                    kind: ButtonKind.filled;
+                    enabled: root.ready;
+                    clicked => {
+                        root.stop();
+                        Backend.save-edit(Backend.edit-start, Backend.edit-end);
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "Soundpad";
     icon: @image-url("icon.png");
-    preferred-width: 880px;
+    preferred-width: 920px;
     preferred-height: 600px;
-    min-width: 860px;
+    min-width: 910px;
     min-height: 520px;
     background: Theme.canvas;
     default-font-family: "Geist";
@@ -769,6 +1065,15 @@ export component MainWindow inherits Window {
             Backend.link-open = false;
             Backend.link-busy = false;
             Backend.cancel-link();
+        }
+    }
+    if Backend.edit-id != "": Editor {
+        width: root.width;
+        height: root.height;
+        close => {
+            Backend.edit-id = "";
+            Backend.edit-playing = false;
+            Backend.close-edit();
         }
     }
     if root.activate-open: Activate {

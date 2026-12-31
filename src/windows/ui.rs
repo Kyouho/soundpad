@@ -22,7 +22,7 @@ use slint::{
 use soundpad_core::{lang, library::Library, say, sound, update::Version};
 
 use super::{
-    app::{App, Event, Link, Screen, Target, View},
+    app::{App, Edit, Event, Link, Screen, Target, View},
     filter,
     keys::{self, Capture},
     system,
@@ -218,6 +218,34 @@ impl Screen for WindowScreen {
         });
     }
 
+    fn edit(&self, state: Edit) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let backend = window.global::<Backend>();
+            match state {
+                Edit::Ready {
+                    id,
+                    peaks,
+                    length,
+                    start,
+                    end,
+                } => {
+                    // Quizá ya lo cerraron o abrieron otro.
+                    if backend.get_edit_id() == id.as_str() {
+                        backend.set_edit_peaks(ModelRc::new(VecModel::from(peaks)));
+                        backend.set_edit_start(start as i32);
+                        backend.set_edit_end(end as i32);
+                        backend.set_edit_length(length as i32);
+                    }
+                }
+                Edit::Failed(error) => {
+                    backend.set_edit_playing(false);
+                    backend.set_edit_error(error.into());
+                }
+                Edit::Saved => backend.set_edit_id(SharedString::default()),
+            }
+        });
+    }
+
     fn restart(&self) {
         RESTART.store(true, Ordering::Relaxed);
         let _ = slint::quit_event_loop();
@@ -267,6 +295,11 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     }
     forward!(on_add_link, (url, name) => Event::AddLink(url.into(), name.into()));
     forward!(on_cancel_link, () => Event::CancelLink);
+    forward!(on_load_edit, (id) => Event::Edit(id.into()));
+    forward!(on_preview, (start, end) => Event::Preview(start as u32, end as u32));
+    forward!(on_stop_preview, () => Event::StopPreview);
+    forward!(on_save_edit, (start, end) => Event::SaveEdit(start as u32, end as u32));
+    forward!(on_close_edit, () => Event::CloseEdit);
     forward!(on_set_english, (on) => Event::English(on));
     forward!(on_play, (id) => Event::Play(id.into()));
     forward!(on_install_filter, () => Event::InstallFilter);
