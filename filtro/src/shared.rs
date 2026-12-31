@@ -7,6 +7,7 @@ use std::{
     ffi::OsStr,
     fs::{File, OpenOptions},
     io::{self, Write},
+    ops::Deref,
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::PathBuf,
     ptr::null,
@@ -18,8 +19,8 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError},
     Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE},
     System::Memory::{
-        CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READONLY,
-        PAGE_READWRITE,
+        CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
+        MapViewOfFile, PAGE_READONLY, PAGE_READWRITE, UnmapViewOfFile,
     },
 };
 
@@ -41,7 +42,7 @@ pub(crate) fn note(line: &str) {
     }
 }
 
-/// Vista del archivo. Nunca se cierra: dura lo que el proceso.
+/// Vista del archivo. Dura lo que el proceso, salvo que alguien la cierre.
 fn map(write: bool) -> io::Result<&'static Link> {
     let file: File = OpenOptions::new()
         .read(true)
@@ -82,13 +83,31 @@ pub fn for_filter() -> Option<&'static Link> {
     Some(LINK.get_or_init(|| link))
 }
 
-/// Para el soundpad.
-pub fn for_soundpad() -> io::Result<&'static Link> {
-    static LINK: OnceLock<&'static Link> = OnceLock::new();
-    if let Some(link) = LINK.get() {
-        return Ok(link);
-    }
+/// Para el soundpad. Al soltarla se cierra: con la vista abierta no se puede
+/// borrar el archivo, y por tanto tampoco quitar el filtro.
+pub struct Connection(&'static Link);
+
+pub fn for_soundpad() -> io::Result<Connection> {
     let link = map(true)?;
     link.open();
-    Ok(LINK.get_or_init(|| link))
+    Ok(Connection(link))
+}
+
+impl Deref for Connection {
+    type Target = Link;
+
+    fn deref(&self) -> &Link {
+        self.0
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.set_active(false);
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: std::ptr::from_ref(self.0).cast_mut().cast(),
+        };
+        // SAFETY: es la vista que creó `map`, y nadie más conserva la referencia.
+        unsafe { UnmapViewOfFile(view) };
+    }
 }

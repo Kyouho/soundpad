@@ -22,7 +22,8 @@ export global Backend {
 
     in property <bool> connected;
     in property <string> problem;
-    in property <bool> missing-cable;
+    in property <bool> needs-filter;
+    in property <bool> busy;
     in property <string> monitor-problem;
     in-out property <string> notice;
     in property <string> version;
@@ -63,6 +64,8 @@ export global Backend {
     callback cancel-capture();
     callback clear-hotkey(string);
     callback get-cable();
+    callback install-filter();
+    callback remove-filter();
 
     public function toggle-capture(id: string) {
         if (root.capturing == id) {
@@ -199,6 +202,7 @@ component MicPicker inherits Rectangle {
 
 component Sidebar inherits Rectangle {
     callback about;
+    callback activate;
     width: 248px;
     background: Theme.surface-alt;
 
@@ -239,17 +243,23 @@ component Sidebar inherits Rectangle {
         }
 
         // Con el filtro, la voz va directa de Windows a los programas.
-        if !Backend.filter: VerticalLayout {
+        if !Backend.filter && !Backend.needs-filter: VerticalLayout {
             spacing: 8px;
             Caption { text: "MICRÓFONO"; }
             MicPicker { }
+            // Con VB-CABLE ya funciona; el filtro evita tener que elegirlo.
+            if Backend.connected: Button {
+                text: "Usar sin VB-CABLE";
+                kind: ButtonKind.outline;
+                clicked => { root.activate(); }
+            }
         }
 
         VerticalLayout {
             spacing: 16px;
             alignment: start;
-            Caption { text: Backend.filter ? "VOLUMEN DE LOS SONIDOS" : "VOLUMEN"; }
-            if !Backend.filter: VolumeControl {
+            Caption { text: Backend.filter || Backend.needs-filter ? "VOLUMEN DE LOS SONIDOS" : "VOLUMEN"; }
+            if !Backend.filter && !Backend.needs-filter: VolumeControl {
                 label: "Tu voz";
                 value: Backend.mic-volume;
                 maximum: 300;
@@ -516,7 +526,7 @@ component About inherits Rectangle {
                 color: Theme.ink;
             }
             Text {
-                text: "Mezcla tu voz con sonidos para Discord y juegos.\n\nUsa VB-CABLE (www.vb-cable.com), que es donationware: todas las contribuciones son bienvenidas.\n\nTipografía Geist, con licencia SIL OFL 1.1.";
+                text: "Añade sonidos a tu micrófono para Discord, WhatsApp y juegos.\n\nTambién funciona con VB-CABLE (www.vb-cable.com), que es donationware: todas las contribuciones son bienvenidas.\n\nTipografía Geist, con licencia SIL OFL 1.1.";
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
@@ -525,10 +535,80 @@ component About inherits Rectangle {
                 height: 110px;
             }
             HorizontalLayout {
-                alignment: end;
+                spacing: 8px;
+                if Backend.filter: Button {
+                    text: "Quitar del micrófono";
+                    kind: ButtonKind.destructive;
+                    clicked => {
+                        Backend.remove-filter();
+                        root.close();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
                 Button {
                     text: "Cerrar";
                     clicked => { root.close(); }
+                }
+            }
+        }
+    }
+}
+
+/// Explica lo que cambia en Windows antes de hacerlo.
+component Activate inherits Rectangle {
+    callback close;
+    background: #0a0a0a66;
+    TouchArea { clicked => { root.close(); } }
+    Card {
+        width: 440px;
+        height: content.min-height;
+        TouchArea { }
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            Text {
+                text: "Activar en tu micrófono";
+                font-size: 18px;
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            Text {
+                text: "Tus sonidos saldrán por tu micrófono de siempre, sin elegir nada en Discord ni WhatsApp. Windows te pedirá permiso, y el sonido del PC se cortará unos segundos.";
+                font-size: 14px;
+                color: Theme.mid-gray;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Antes de seguir, ten en cuenta que esto apaga una protección de Windows que solo admite filtros de audio firmados. Los juegos con antitrampas, como Valorant o Fortnite, podrían no abrir o sancionar tu cuenta. Si juegas a alguno, usa VB-CABLE.";
+                font-size: 14px;
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Puedes quitarlo cuando quieras desde \"Acerca de\" o desde el menú Inicio.";
+                font-size: 14px;
+                color: Theme.mid-gray;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Descargar VB-CABLE";
+                    kind: ButtonKind.outline;
+                    clicked => { Backend.get-cable(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Cancelar";
+                    clicked => { root.close(); }
+                }
+                Button {
+                    text: "Activar";
+                    kind: ButtonKind.filled;
+                    clicked => {
+                        Backend.install-filter();
+                        root.close();
+                    }
                 }
             }
         }
@@ -547,10 +627,12 @@ export component MainWindow inherits Window {
     default-font-size: 14px;
 
     in-out property <bool> about-open;
+    in-out property <bool> activate-open;
 
     HorizontalLayout {
         Sidebar {
             about => { root.about-open = true; }
+            activate => { root.activate-open = true; }
         }
 
         VerticalLayout {
@@ -599,12 +681,12 @@ export component MainWindow inherits Window {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    if Backend.missing-cable: VerticalLayout {
+                    if Backend.needs-filter: VerticalLayout {
                         alignment: center;
                         Button {
-                            text: "Descargar VB-CABLE";
+                            text: "Activar";
                             kind: ButtonKind.filled;
-                            clicked => { Backend.get-cable(); }
+                            clicked => { root.activate-open = true; }
                         }
                     }
                 }
@@ -702,5 +784,10 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         close => { root.about-open = false; }
+    }
+    if root.activate-open: Activate {
+        width: root.width;
+        height: root.height;
+        close => { root.activate-open = false; }
     }
 }

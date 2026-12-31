@@ -63,12 +63,13 @@ fn main() {
     }
     backend.set_connected(state != "error");
     if state == "error" {
-        backend.set_problem("No encuentro VB-CABLE. Instálalo y reinicia el PC.".into());
-        backend.set_missing_cable(true);
+        backend
+            .set_problem("Actívalo en tu micrófono para que los demás oigan tus sonidos.".into());
+        backend.set_needs_filter(true);
     } else {
         backend.set_mic("Micrófono (2- Realtek(R) Audio)".into());
     }
-    backend.set_filter(state == "filtro");
+    backend.set_filter(matches!(state, "filtro" | "acerca" | "activar"));
     backend.set_volume(80.0);
     backend.set_mic_volume(150.0);
     backend.set_monitor_volume(50.0);
@@ -85,6 +86,7 @@ fn main() {
         backend.set_new_version("0.4.8".into());
     }
     ui.set_about_open(state == "acerca");
+    ui.set_activate_open(state == "activar");
 
     let (width, height) = ((880.0 * scale) as u32, (600.0 * scale) as u32);
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {

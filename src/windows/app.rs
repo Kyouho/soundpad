@@ -6,6 +6,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ use soundpad_core::{
 
 use super::{
     engine::{self, Engine, StartError},
+    filter,
     hotkeys::Hotkeys,
     mic_level::MicLevel,
 };
@@ -53,6 +55,10 @@ pub enum Event {
     DeviceLost,
     /// Cambió la salida por la que se oyen los sonidos.
     MonitorChanged,
+    /// Poner los sonidos en el propio micrófono.
+    InstallFilter,
+    RemoveFilter,
+    FilterChanged(Result<String, String>),
     /// Reiniciar para instalar la versión nueva.
     Update,
     Quit,
@@ -70,7 +76,10 @@ pub struct View {
     pub sounds: Vec<SoundView>,
     pub connected: bool,
     pub problem: String,
-    pub missing_cable: bool,
+    /// Se arregla poniendo el filtro en el micrófono.
+    pub needs_filter: bool,
+    /// Se está poniendo o quitando el filtro.
+    pub busy: bool,
     pub monitor_problem: String,
     pub mic: String,
     /// Los sonidos salen por el propio micrófono, sin elegir nada.
@@ -112,6 +121,9 @@ pub struct App<S> {
     /// Presente mientras se protege el volumen del micrófono.
     mic_level: Option<MicLevel>,
     problem: Option<StartError>,
+    filter_state: filter::State,
+    /// Mientras se cambia el filtro no se puede tocar el audio.
+    busy: bool,
     unsaved: bool,
     events: Sender<Event>,
 }
@@ -131,6 +143,8 @@ impl<S: Screen> App<S> {
             playing: HashMap::new(),
             mic_level: None,
             problem: None,
+            filter_state: filter::State::Ready,
+            busy: false,
             unsaved: false,
             events,
         }
@@ -146,7 +160,7 @@ impl<S: Screen> App<S> {
             let now = Instant::now();
             let wait = [
                 self.unsaved.then_some(SAVE_DELAY),
-                self.engine.is_none().then_some(RETRY),
+                (self.engine.is_none() && !self.busy).then_some(RETRY),
                 self.mic_level_pending().then_some(RETRY),
                 self.playing.values().min().map(|end| *end - now),
             ];
@@ -166,7 +180,7 @@ impl<S: Screen> App<S> {
                     if self.unsaved {
                         self.save();
                     }
-                    if self.engine.is_none() {
+                    if self.engine.is_none() && !self.busy {
                         self.connect();
                         self.show();
                     }
@@ -279,7 +293,19 @@ impl<S: Screen> App<S> {
                 }
             }
             Event::MonitorChanged => self.refresh_monitor(),
+            Event::InstallFilter => self.change_filter(filter::install),
+            Event::RemoveFilter => self.change_filter(filter::remove),
+            Event::FilterChanged(result) => {
+                self.busy = false;
+                self.connect();
+                self.hold_mic_level();
+                self.show();
+                self.screen.notice(result?);
+            }
             Event::Update => {
+                if self.busy {
+                    return Err("espera a que termine el cambio en el micrófono".into());
+                }
                 if !self.playing.is_empty() {
                     return Err("espera a que termine el sonido, o detenlo, para actualizar".into());
                 }
@@ -296,7 +322,26 @@ impl<S: Screen> App<S> {
             .ok_or_else(|| "ese sonido ya no está en la lista".into())
     }
 
+    /// Suelta el audio, hace el cambio en otro hilo y avisa al terminar.
+    fn change_filter(&mut self, change: fn() -> Result<String, String>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.engine = None;
+        self.mic_level = None;
+        self.set_playing(HashMap::new());
+        self.show();
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let _ = events.send(Event::FilterChanged(change()));
+        });
+    }
+
     fn connect(&mut self) {
+        if self.busy {
+            return;
+        }
         match Engine::start(&self.library.settings, self.events.clone()) {
             Ok(engine) => {
                 // Lo recuerda por si luego CABLE Output pasa a ser el predeterminado.
@@ -306,6 +351,11 @@ impl<S: Screen> App<S> {
                 }
                 self.engine = Some(engine);
                 self.problem = None;
+                self.filter_state = if self.uses_filter() {
+                    filter::state()
+                } else {
+                    filter::State::Ready
+                };
             }
             Err(error) => self.problem = Some(error),
         }
@@ -478,14 +528,26 @@ impl<S: Screen> App<S> {
                 })
                 .collect(),
             connected: engine.is_some(),
-            problem: match &self.problem {
-                None => String::new(),
-                Some(StartError::MissingCable) => {
-                    "Falta VB-CABLE. Instálalo y reinicia el PC.".into()
+            problem: match (&self.problem, self.filter_state) {
+                _ if self.busy => "Cambiando tu micrófono. Puede tardar un minuto, y el \
+                                   sonido del PC se corta unos segundos."
+                    .into(),
+                (Some(StartError::Inactive), _) => {
+                    "Actívalo en tu micrófono para que los demás oigan tus sonidos.".into()
                 }
-                Some(StartError::Other(error)) => sentence(error),
+                (Some(StartError::Other(error)), _) => sentence(error),
+                (None, filter::State::OtherMic) => {
+                    "Cambiaste de micrófono. Actívalo también en el que usas ahora.".into()
+                }
+                (None, filter::State::Lost) => {
+                    "Windows quitó el soundpad de tu micrófono. Vuelve a activarlo.".into()
+                }
+                (None, filter::State::Ready) => String::new(),
             },
-            missing_cable: matches!(self.problem, Some(StartError::MissingCable)),
+            needs_filter: !self.busy
+                && (matches!(self.problem, Some(StartError::Inactive))
+                    || self.problem.is_none() && self.filter_state != filter::State::Ready),
+            busy: self.busy,
             monitor_problem: engine
                 .and_then(|e| e.monitor_error.as_deref())
                 .map(sentence)

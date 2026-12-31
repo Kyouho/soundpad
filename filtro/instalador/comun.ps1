@@ -18,6 +18,7 @@ $ValorFlujo = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},13'
 $ValorModosFlujo = '{d3993a3f-99c2-4402-b5ec-a92a0367664b},5'
 # Lista de efectos de modo, compartida con los del fabricante.
 $ValorModo = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},14'
+$ValorModoUnico = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6'
 $HKLM = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 
 function Test-Administrador {

@@ -23,6 +23,7 @@ use soundpad_core::{library::Library, sound, update::Version};
 
 use super::{
     app::{App, Event, Screen, Target, View},
+    filter,
     keys::{self, Capture},
     system,
     updater::{self, AutoUpdate},
@@ -46,6 +47,9 @@ thread_local! {
 
 /// Lo primero es la actualización: así funciona aunque falle todo lo demás.
 pub fn run() -> Result<(), String> {
+    if let Some(code) = filter::run_if_asked() {
+        std::process::exit(code);
+    }
     let data = std::env::var_os("APPDATA").ok_or("No encuentro la carpeta APPDATA.")?;
     let data = PathBuf::from(data).join("Soundpad");
     if updater::install_if_asked(&data) {
@@ -146,7 +150,8 @@ impl Screen for WindowScreen {
             filter(&backend);
             backend.set_connected(view.connected);
             backend.set_problem(view.problem.into());
-            backend.set_missing_cable(view.missing_cable);
+            backend.set_needs_filter(view.needs_filter);
+            backend.set_busy(view.busy);
             backend.set_monitor_problem(view.monitor_problem.into());
             backend.set_mic(view.mic.into());
             backend.set_filter(view.filter);
@@ -232,6 +237,8 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
         }};
     }
     forward!(on_play, (id) => Event::Play(id.into()));
+    forward!(on_install_filter, () => Event::InstallFilter);
+    forward!(on_remove_filter, () => Event::RemoveFilter);
     forward!(on_update, () => Event::Update);
     forward!(on_stop, () => Event::Stop);
     forward!(on_remove, (id) => Event::Remove(id.into()));

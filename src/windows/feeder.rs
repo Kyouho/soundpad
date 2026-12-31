@@ -44,7 +44,7 @@ impl Feeder {
         let closing = Arc::new(AtomicBool::new(false));
         let thread = {
             let closing = closing.clone();
-            thread::spawn(move || feed(mixer, link, &closing))
+            thread::spawn(move || feed(mixer, &link, &closing))
         };
         Ok(Self {
             mixer: handle,

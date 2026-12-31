@@ -4,6 +4,8 @@ param(
     # Identificador del micrófono en MMDevices\Audio\Capture, con llaves.
     [Parameter(Mandatory)][ValidatePattern('^\{[0-9a-fA-F-]{36}\}$')][string]$Microfono,
     [Parameter(Mandatory)][string]$Registro,
+    # El soundpad, que mide si el sonido llega.
+    [Parameter(Mandatory)][string]$Prueba,
     # Quita antes el filtro instalado.
     [switch]$Reemplazar,
     # No toca la lista de filtros del fabricante.
@@ -18,7 +20,7 @@ $empezado = $false
 try {
     if (-not (Test-Administrador)) { throw 'Hace falta permiso de administrador.' }
     if ($Reemplazar -and (Test-Path -LiteralPath $Estado)) {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'deshacer.ps1') -SinPausa | Out-Host
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deshacer.ps1') -SinPausa -SinCerrar | Out-Host
         if ($LASTEXITCODE) { throw 'No pude quitar el filtro anterior.' }
         # Comprueba que el Deshacer dejó Windows como estaba.
         $clave = $HKLM.OpenSubKey($Audio)
@@ -33,15 +35,16 @@ try {
         $clave = $HKLM.OpenSubKey($_)
         if ($clave) { $clave.Close(); $true }
     })
-    if ($claves -notcontains $base) { throw 'No encuentro ese micrófono.' }
+    if ($claves -notcontains $base) { throw 'Este micrófono no admite filtros de Windows.' }
     foreach ($ruta in $claves) {
         $clave = $HKLM.OpenSubKey($ruta)
         $ocupado = @($clave.GetValue($ValorFlujo)) + @($clave.GetValue($ValorModosFlujo)) | Where-Object { $_ }
         $clave.Close()
-        if ($ocupado) { throw "El hueco ya está ocupado en $ruta" }
+        if ($ocupado) { throw "Otro programa ya puso su filtro en este micrófono." }
     }
     $clave = $HKLM.OpenSubKey($base)
     $fabricante = [string[]]@($clave.GetValue($ValorModo) | Where-Object { $_ })
+    $unico = $clave.GetValue($ValorModoUnico)
     $clave.Close()
     if ($fabricante | Where-Object { $_ -in $Clsids }) { throw 'El filtro ya está en la lista de modo.' }
     Write-Host "Lista del fabricante: $($fabricante -join ' ')"
@@ -122,6 +125,10 @@ try {
         $variantes += , @('después del fabricante', [string[]]($fabricante + $ClsidModo))
         $variantes += , @('antes del fabricante', [string[]](@($ClsidModo) + $fabricante))
     }
+    # Con un filtro único del fabricante (,6) no: el nuestro lo apagaría.
+    if (-not $fabricante.Count -and -not $unico -and -not $SoloFlujo) {
+        $variantes += , @('sin fabricante', [string[]]@($ClsidModo))
+    }
     $variantes += , @('solo flujo', $fabricante)
     foreach ($variante in $variantes) {
         Write-Host "== $($variante[0])"
@@ -130,7 +137,7 @@ try {
         Set-Lista $clave $ValorModo $variante[1]
         $clave.Close()
         Restart-Audio
-        $salida = @(& (Join-Path $PSScriptRoot 'prueba_filtro.exe') modos)
+        $salida = @(& $Prueba --probar-filtro)
         $codigo = $LASTEXITCODE
         $salida | Out-Host
         Write-Host "Prueba: $codigo"
@@ -152,7 +159,7 @@ try {
     if ($codigo -in 0, 2) { $codigo = 1 }
     if ($empezado) {
         Write-Host 'Deshago los cambios.'
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'deshacer.ps1') -SinPausa | Out-Host
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'deshacer.ps1') -SinPausa -SinCerrar | Out-Host
         Write-Host "Deshacer: $LASTEXITCODE"
     }
 }

@@ -1,6 +1,8 @@
 mod app;
 mod engine;
 mod feeder;
+mod filter;
+mod filter_check;
 mod hotkeys;
 mod keys;
 mod mic_level;

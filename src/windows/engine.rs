@@ -24,7 +24,8 @@ struct Output {
 }
 
 pub enum StartError {
-    MissingCable,
+    /// No está el filtro ni VB-CABLE.
+    Inactive,
     Other(String),
 }
 
@@ -80,7 +81,7 @@ impl Engine {
         let mut outputs = named(host.output_devices());
         let names: Vec<&str> = outputs.iter().map(|(name, _)| name.as_str()).collect();
         let Some(index) = cable::find_input(&names) else {
-            return Err(StartError::MissingCable);
+            return Err(StartError::Inactive);
         };
         let cable_device = outputs.swap_remove(index).1;
         let (mic_name, mic_device) = pick_mic(&host, settings.mic.as_deref())?;
