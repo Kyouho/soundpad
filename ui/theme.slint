@@ -3,15 +3,20 @@ import "./fonts/Geist-Medium.ttf";
 import "./fonts/Geist-SemiBold.ttf";
 
 export global Theme {
-    out property <color> canvas: #f5f5f5;
-    out property <color> paper: #ffffff;
-    out property <color> surface-alt: #fafafa;
-    out property <color> ink: #0a0a0a;
-    out property <color> ink-soft: #171717;
-    out property <color> mid-gray: #737373;
-    out property <color> hairline: #e5e5e5;
+    in-out property <bool> dark;
+    out property <color> canvas: root.dark ? #0a0a0a : #f5f5f5;
+    out property <color> paper: root.dark ? #171717 : #ffffff;
+    out property <color> surface-alt: root.dark ? #111111 : #fafafa;
+    out property <color> ink: root.dark ? #fafafa : #0a0a0a;
+    out property <color> ink-soft: root.dark ? #e5e5e5 : #171717;
+    out property <color> mid-gray: root.dark ? #a1a1a1 : #737373;
+    out property <color> hairline: root.dark ? #333333 : #e5e5e5;
+    // Lo que se mueve en un interruptor apagado.
+    out property <color> knob-off: root.dark ? #a1a1a1 : #ffffff;
+    // Detrás de un diálogo.
+    out property <color> scrim: root.dark ? #000000a6 : #0a0a0a66;
     // Solo para borrar y para errores.
-    out property <color> ember: #e7000b;
+    out property <color> ember: root.dark ? #ff6467 : #e7000b;
     out property <length> radius-control: 18px;
     out property <length> radius-card: 24px;
 }

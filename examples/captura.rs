@@ -1,5 +1,6 @@
 //! Dibuja la ventana con datos de ejemplo en un PNG, sin abrirla.
 //! Uso: cargo run --example captura -- salida.png [estado] [escala]
+//! Al estado se le puede sumar "+oscuro", "+ingles" o "+angosto".
 
 use std::{fs::File, rc::Rc};
 
@@ -23,12 +24,16 @@ impl Platform for Offscreen {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let state = args.get(2).map_or("lista", String::as_str);
+    let mut options = args.get(2).map_or("lista", String::as_str).split('+');
+    let state = options.next().unwrap_or_default();
+    let options: Vec<&str> = options.collect();
     let scale: f32 = args.get(3).map_or(1.0, |s| s.parse().unwrap());
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
     let ui = MainWindow::new().unwrap();
     let backend = ui.global::<Backend>();
+    ui.global::<Theme>().set_dark(options.contains(&"oscuro"));
+    ui.global::<Lang>().set_english(options.contains(&"ingles"));
 
     let names = [
         ("Aplausos", "Ctrl+Shift+1"),
@@ -81,10 +86,20 @@ fn main() {
     if state == "filtro" {
         backend.set_new_version("0.4.8".into());
     }
+    if state == "link" || state == "bajando" {
+        backend.set_link_open(true);
+        backend.set_link_busy(state == "bajando");
+        backend.set_link_status("Bajando el sonido…".into());
+        backend.set_link_error("Ese link es privado o ya no existe.".into());
+    }
     ui.set_about_open(state == "acerca");
     ui.set_activate_open(state == "activar");
 
-    let (width, height) = ((880.0 * scale) as u32, (600.0 * scale) as u32);
+    let (width, height) = if options.contains(&"angosto") {
+        ((860.0 * scale) as u32, (520.0 * scale) as u32)
+    } else {
+        ((880.0 * scale) as u32, (600.0 * scale) as u32)
+    };
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
     });

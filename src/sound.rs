@@ -10,8 +10,12 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 
-pub const EXTENSIONS: [&str; 7] = ["mp3", "mpeg", "wav", "ogg", "flac", "m4a", "aac"];
-const MAX_SECONDS: usize = 5 * 60;
+use crate::say;
+
+pub const EXTENSIONS: [&str; 10] = [
+    "mp3", "mpeg", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm",
+];
+pub(crate) const MAX_SECONDS: usize = 5 * 60;
 
 /// Sonido en memoria: mono de 16 bits, a su frecuencia original.
 pub struct Clip {
@@ -26,19 +30,58 @@ impl Clip {
         Duration::from_secs_f64(self.samples.len() as f64 / self.rate.max(1) as f64)
     }
 
+    /// Hay videos con una pista de audio vacía.
+    pub fn is_silent(&self) -> bool {
+        self.samples.iter().all(|s| s.unsigned_abs() < 50)
+    }
+
     pub fn bytes(&self) -> usize {
         size_of_val(&*self.samples)
     }
 }
 
+pub(crate) fn too_long() -> String {
+    let minutes = MAX_SECONDS / 60;
+    say!(
+        "dura más de {minutes} minutos",
+        "it's longer than {minutes} minutes"
+    )
+}
+
+#[cfg(not(windows))]
 pub fn decode(path: &Path) -> Result<Clip, String> {
-    let file = File::open(path).map_err(|e| format!("no pude abrir el archivo: {e}"))?;
+    decode_here(path)
+}
+
+/// Windows lee mejor los videos y su audio; para lo demás es la segunda opción.
+#[cfg(windows)]
+pub fn decode(path: &Path) -> Result<Clip, String> {
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    let video = ["m4a", "aac", "mp4", "mov", "webm"]
+        .iter()
+        .any(|e| extension == *e);
+    if video && let Ok(clip) = crate::media::decode(path) {
+        return Ok(clip);
+    }
+    decode_here(path).or_else(|error| match video {
+        true => Err(error),
+        false => crate::media::decode(path).map_err(|_| error),
+    })
+}
+
+fn decode_here(path: &Path) -> Result<Clip, String> {
+    let file = File::open(path).map_err(|e| {
+        say!(
+            "no pude abrir el archivo: {e}",
+            "couldn't open the file: {e}"
+        )
+    })?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(extension);
     }
-    let unsupported = "no reconozco el formato de audio";
+    let unsupported = || say!("no reconozco el formato de audio", "unknown audio format");
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -46,17 +89,19 @@ pub fn decode(path: &Path) -> Result<Clip, String> {
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|_| unsupported)?;
-    let track = format.default_track(TrackType::Audio).ok_or(unsupported)?;
+        .map_err(|_| unsupported())?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(unsupported)?;
     let track_id = track.id;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|p| p.audio())
-        .ok_or(unsupported)?;
+        .ok_or_else(unsupported)?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|_| unsupported)?;
+        .map_err(|_| unsupported())?;
 
     let mut mono: Vec<i16> = Vec::new();
     let mut packet_samples: Vec<f32> = Vec::new();
@@ -80,11 +125,11 @@ pub fn decode(path: &Path) -> Result<Clip, String> {
             (sample * 32_768.0) as i16
         }));
         if mono.len() > MAX_SECONDS * rate as usize {
-            return Err(format!("dura más de {} minutos", MAX_SECONDS / 60));
+            return Err(too_long());
         }
     }
     if mono.is_empty() || rate == 0 {
-        return Err("no contiene audio".into());
+        return Err(say!("no contiene audio", "it has no audio"));
     }
     Ok(Clip {
         samples: mono.into(),

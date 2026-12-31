@@ -4,6 +4,7 @@ mod feeder;
 mod filter;
 mod filter_check;
 mod hotkeys;
+mod job;
 mod keys;
 mod mic_level;
 pub mod system;

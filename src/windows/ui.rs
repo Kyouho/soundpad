@@ -16,13 +16,13 @@ use slint::{
     ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::{event::WindowEvent, keyboard::ModifiersState},
+        winit::{event::WindowEvent, keyboard::ModifiersState, window::Theme as Frame},
     },
 };
-use soundpad_core::{library::Library, sound, update::Version};
+use soundpad_core::{lang, library::Library, say, sound, update::Version};
 
 use super::{
-    app::{App, Event, Screen, Target, View},
+    app::{App, Event, Link, Screen, Target, View},
     filter,
     keys::{self, Capture},
     system,
@@ -79,13 +79,24 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
         let _ = found.send(version);
     });
     let (library, damaged) = Library::open(data)?;
+    lang::set_english(library.settings.english);
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()
-        .map_err(|e| format!("No pude abrir la ventana: {e}"))?;
-    let window = MainWindow::new().map_err(|e| format!("No pude abrir la ventana: {e}"))?;
+        .map_err(|e| {
+            say!(
+                "No pude abrir la ventana: {e}",
+                "Couldn't open the window: {e}"
+            )
+        })?;
+    let window = MainWindow::new().map_err(|e| {
+        say!(
+            "No pude abrir la ventana: {e}",
+            "Couldn't open the window: {e}"
+        )
+    })?;
 
     let backend = window.global::<Backend>();
     let settings = &library.settings;
@@ -94,10 +105,18 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     backend.set_monitor(settings.monitor);
     backend.set_protect_mic(settings.protect_mic);
     backend.set_mic_level(settings.mic_level.into());
+    window.global::<Lang>().set_english(settings.english);
+    window.global::<Theme>().set_dark(settings.dark);
+    set_frame(&window, settings.dark);
     backend.set_version(Version::current().to_string().into());
     if damaged {
-        backend
-            .set_notice("Los ajustes estaban dañados. Empiezo de cero y guardé una copia.".into());
+        backend.set_notice(
+            say!(
+                "Los ajustes estaban dañados. Empiezo de cero y guardé una copia.",
+                "The settings were damaged. Starting over, and a copy was kept."
+            )
+            .into(),
+        );
     }
 
     let (events, incoming) = channel();
@@ -122,7 +141,7 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     if result.is_ok() {
         watch.closed_well();
     }
-    result.map_err(|e| format!("Falló la ventana: {e}"))
+    result.map_err(|e| say!("Falló la ventana: {e}", "The window failed: {e}"))
 }
 
 struct WindowScreen(Weak<MainWindow>);
@@ -187,10 +206,33 @@ impl Screen for WindowScreen {
         });
     }
 
+    fn link(&self, state: Link) {
+        let _ = self.0.upgrade_in_event_loop(move |window| {
+            let backend = window.global::<Backend>();
+            backend.set_link_busy(matches!(state, Link::Working(_)));
+            match state {
+                Link::Working(status) => backend.set_link_status(status.into()),
+                Link::Failed(error) => backend.set_link_error(error.into()),
+                Link::Added => backend.set_link_open(false),
+            }
+        });
+    }
+
     fn restart(&self) {
         RESTART.store(true, Ordering::Relaxed);
         let _ = slint::quit_event_loop();
     }
+}
+
+/// La barra de título la dibuja Windows, y solo existe con la ventana ya abierta.
+fn set_frame(window: &MainWindow, dark: bool) {
+    let weak = window.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Some(window) = weak.upgrade() else { return };
+        if let Ok(frame) = window.window().winit_window().await {
+            frame.set_theme(Some(if dark { Frame::Dark } else { Frame::Light }));
+        }
+    });
 }
 
 fn filter(backend: &Backend) {
@@ -223,6 +265,9 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
             });
         }};
     }
+    forward!(on_add_link, (url, name) => Event::AddLink(url.into(), name.into()));
+    forward!(on_cancel_link, () => Event::CancelLink);
+    forward!(on_set_english, (on) => Event::English(on));
     forward!(on_play, (id) => Event::Play(id.into()));
     forward!(on_install_filter, () => Event::InstallFilter);
     forward!(on_remove_filter, () => Event::RemoveFilter);
@@ -237,6 +282,15 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_start_capture, (id) => Event::StartCapture(target(id)));
     forward!(on_cancel_capture, () => Event::CancelCapture);
     forward!(on_clear_hotkey, (id) => Event::ClearHotkey(target(id)));
+
+    let sender = events.clone();
+    let weak = window.as_weak();
+    backend.on_set_dark(move |dark| {
+        if let Some(window) = weak.upgrade() {
+            set_frame(&window, dark);
+        }
+        let _ = sender.send(Event::Dark(dark));
+    });
 
     let sender = events.clone();
     backend.on_set_sound_volume(move |id, volume| {
@@ -260,8 +314,8 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     backend.on_add(move || {
         let Some(window) = weak.upgrade() else { return };
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Añadir sonidos")
-            .add_filter("Audio", &sound::EXTENSIONS)
+            .set_title(say!("Añadir sonidos", "Add sounds"))
+            .add_filter(say!("Audio y video", "Audio and video"), &sound::EXTENSIONS)
             .set_parent(&window.window().window_handle())
             .pick_files();
         let sender = sender.clone();

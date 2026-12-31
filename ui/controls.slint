@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Lang } from "lang.slint";
 
 export global Icons {
     out property <string> play: "M7 4 L20 12 L7 20 Z";
@@ -6,6 +7,11 @@ export global Icons {
     out property <string> trash: "M3 6 H21 M19 6 V20 C19 21 18 22 17 22 H7 C6 22 5 21 5 20 V6 M8 6 V4 C8 3 9 2 10 2 H14 C15 2 16 3 16 4 V6 M10 11 V17 M14 11 V17";
     out property <string> search: "M11 3 A8 8 0 1 0 11 19 A8 8 0 1 0 11 3 M21 21 L16.7 16.7";
     out property <string> plus: "M5 12 H19 M12 5 V19";
+    // De Fontfine: https://fontfine.js.org
+    out property <string> link: "M9.5 8H7a4 4 0 0 0 0 8h2.5M14.5 8H17a4 4 0 0 1 0 8h-2.5M8 12h8";
+    out property <string> moon: "M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z";
+    out property <string> sun: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
+    out property <string> edit: "M4 20l1-4L16 5a2.1 2.1 0 0 1 3 3L8 19z";
 }
 
 export component Icon inherits Rectangle {
@@ -46,15 +52,20 @@ export component Button inherits Rectangle {
     in property <string> text;
     in property <string> icon;
     in property <ButtonKind> kind: ghost;
+    /// Lo que lee un lector de pantalla.
+    in property <string> label: root.text;
+    in property <bool> enabled: true;
     callback clicked;
 
     property <color> ink: root.kind == ButtonKind.filled ? Theme.surface-alt
         : root.kind == ButtonKind.destructive ? Theme.ember : Theme.ink;
 
     accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
+    opacity: root.enabled ? 1 : 0.4;
     height: 36px;
     min-width: layout.min-width;
     horizontal-stretch: 0;
@@ -66,6 +77,7 @@ export component Button inherits Rectangle {
         : (touch.has-hover ? Theme.canvas : transparent);
 
     scope := FocusScope {
+        enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
@@ -77,6 +89,7 @@ export component Button inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -266,7 +279,7 @@ export component Toggle inherits Rectangle {
         width: 16px;
         height: 16px;
         border-radius: 8px;
-        background: Theme.paper;
+        background: root.checked ? Theme.paper : Theme.knob-off;
     }
 
     TouchArea {
@@ -278,7 +291,11 @@ export component Toggle inherits Rectangle {
 export component SearchField inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
+    in property <string> icon: Icons.search;
+    in property <bool> enabled: true;
     callback edited(string);
+    callback accepted;
+    public function focus-input() { input.focus(); }
 
     height: 36px;
     min-width: 120px;
@@ -295,7 +312,7 @@ export component SearchField inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Icon {
-                commands: Icons.search;
+                commands: root.icon;
                 ink: Theme.mid-gray;
             }
         }
@@ -313,6 +330,10 @@ export component SearchField inherits Rectangle {
                 color: Theme.ink;
                 vertical-alignment: center;
                 single-line: true;
+                enabled: root.enabled;
+                accepted => { root.accepted(); }
+                selection-background-color: Theme.mid-gray;
+                selection-foreground-color: Theme.paper;
                 accessible-label: root.placeholder;
                 edited => { root.edited(self.text); }
             }
@@ -329,7 +350,7 @@ export component HotkeyBadge inherits Rectangle {
     callback clicked;
 
     accessible-role: button;
-    accessible-label: root.hotkey == "" ? "Asignar atajo" : "Cambiar atajo " + root.hotkey;
+    accessible-label: root.hotkey == "" ? Lang.t("Asignar atajo", "Set shortcut") : Lang.t("Cambiar atajo ", "Change shortcut ") + root.hotkey;
     accessible-action-default => { root.clicked(); }
 
     height: 26px;
@@ -358,7 +379,7 @@ export component HotkeyBadge inherits Rectangle {
     }
 
     text := Text {
-        text: root.capturing ? "Pulsa las teclas…" : root.hotkey == "" ? "Sin atajo" : root.hotkey;
+        text: root.capturing ? Lang.t("Pulsa las teclas…", "Press the keys…") : root.hotkey == "" ? Lang.t("Sin atajo", "No shortcut") : root.hotkey;
         color: root.capturing ? Theme.surface-alt
             : root.rejected ? Theme.ember
             : root.hotkey == "" ? Theme.mid-gray : Theme.ink-soft;

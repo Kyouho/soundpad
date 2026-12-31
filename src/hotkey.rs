@@ -4,6 +4,8 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::{lang, say};
+
 // Mismos valores que MOD_ALT, MOD_CONTROL, MOD_SHIFT y MOD_WIN de Windows.
 const ALT: u32 = 1;
 const CTRL: u32 = 2;
@@ -37,6 +39,23 @@ const NAMED: [(u32, &str); 21] = [
     (0x91, "BloqDespl"),
 ];
 
+/// Las que cambian en inglés. Solo para mostrar: en los ajustes van en español.
+const ENGLISH: [(&str, &str); 13] = [
+    ("Retroceso", "Backspace"),
+    ("Pausa", "Pause"),
+    ("Espacio", "Space"),
+    ("RePag", "PgUp"),
+    ("AvPag", "PgDn"),
+    ("Fin", "End"),
+    ("Inicio", "Home"),
+    ("Izquierda", "Left"),
+    ("Arriba", "Up"),
+    ("Derecha", "Right"),
+    ("Abajo", "Down"),
+    ("Supr", "Del"),
+    ("BloqDespl", "ScrollLock"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hotkey {
@@ -53,6 +72,22 @@ impl Hotkey {
         })
     }
 
+    /// Como se le muestra a la persona, en su idioma.
+    pub fn label(self) -> String {
+        let text = self.to_string();
+        if !lang::english() {
+            return text;
+        }
+        let (modifiers, key) = text.rsplit_once('+').unwrap_or(("", &text));
+        let Some((_, key)) = ENGLISH.iter().find(|(spanish, _)| *spanish == key) else {
+            return text.replace("NumMas", "Num+");
+        };
+        match modifiers {
+            "" => (*key).into(),
+            modifiers => format!("{modifiers}+{key}"),
+        }
+    }
+
     /// Rechaza las combinaciones que no se pueden escribir o que le quitarían
     /// una tecla normal a todos los programas.
     pub fn checked(self) -> Result<Self, String> {
@@ -64,11 +99,17 @@ impl Hotkey {
             .to_string(),
         ) == Some(self.key);
         if !known {
-            return Err("esa tecla no se puede usar como atajo".into());
+            return Err(say!(
+                "esa tecla no se puede usar como atajo",
+                "that key can't be used as a shortcut"
+            ));
         }
         let safe_alone = matches!(self.key, 0x70..=0x87 | 0x60..=0x6F | 0x13 | 0x2D | 0x91);
         if self.modifiers & !SHIFT == 0 && !safe_alone {
-            return Err("combina esa tecla con Ctrl, Alt o Win, o usa una de F1 a F24".into());
+            return Err(say!(
+                "combina esa tecla con Ctrl, Alt o Win, o usa una de F1 a F24",
+                "combine that key with Ctrl, Alt or Win, or use F1 to F24"
+            ));
         }
         Ok(self)
     }

@@ -15,6 +15,7 @@ use std::{
 use soundpad_core::{
     link::{Link, RATE},
     mixer::{Mixer, MixerHandle},
+    say,
     settings::Settings,
     sound::Sound,
 };
@@ -38,8 +39,12 @@ pub struct Feeder {
 
 impl Feeder {
     pub fn start(settings: &Settings) -> Result<Self, String> {
-        let link = soundpad_filtro::shared::for_soundpad()
-            .map_err(|e| format!("no pude conectar con el filtro del micrófono: {e}"))?;
+        let link = soundpad_filtro::shared::for_soundpad().map_err(|e| {
+            say!(
+                "no pude conectar con el filtro del micrófono: {e}",
+                "couldn't connect to the microphone filter: {e}"
+            )
+        })?;
         let (mixer, handle) = Mixer::new(RATE, 1, settings.volume.into());
         let closing = Arc::new(AtomicBool::new(false));
         let thread = {

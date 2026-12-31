@@ -19,6 +19,8 @@ pub struct Settings {
     pub volume: u8,
     pub monitor: bool,
     pub monitor_volume: u8,
+    pub dark: bool,
+    pub english: bool,
     pub stop_hotkey: Option<Hotkey>,
     pub sounds: Vec<Entry>,
 }
@@ -53,6 +55,8 @@ impl Default for Settings {
             volume: 80,
             monitor: true,
             monitor_volume: 50,
+            dark: false,
+            english: false,
             stop_hotkey: Some(Hotkey::default_stop()),
             sounds: Vec::new(),
         }

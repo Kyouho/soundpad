@@ -29,6 +29,7 @@ const BACKUP: &str = "anterior.exe";
 const WRITING: &str = "instalando";
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_PROGRAM: u64 = 200 * 1024 * 1024;
+const FRESH: &[(&str, &str)] = &[("Cache-Control", "no-cache")];
 /// Sin recibir nada durante este tiempo, se corta.
 const STALLED: Duration = Duration::from_secs(20);
 
@@ -165,7 +166,7 @@ impl Updater {
         let agent = agent(!local);
 
         let mut manifest = Vec::new();
-        let mut response = get(&agent, &self.source.url)?;
+        let mut response = get(&agent, &self.source.url, FRESH)?;
         copy(&mut response, &mut manifest, MAX_MANIFEST)?;
         let manifest: Manifest =
             serde_json::from_slice(&manifest).map_err(|_| "el anuncio no se entiende")?;
@@ -181,7 +182,11 @@ impl Updater {
         fs::create_dir_all(&self.dir).map_err(text)?;
         let partial = self.dir.join(PARTIAL);
         let mut file = fs::File::create(&partial).map_err(text)?;
-        copy(&mut get(&agent, &manifest.url)?, &mut file, MAX_PROGRAM)?;
+        copy(
+            &mut get(&agent, &manifest.url, FRESH)?,
+            &mut file,
+            MAX_PROGRAM,
+        )?;
         file.sync_all().map_err(text)?;
         drop(file);
         let checked = fs::read(&partial)
@@ -220,7 +225,7 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn agent(https_only: bool) -> Agent {
+pub(crate) fn agent(https_only: bool) -> Agent {
     let config = Agent::config_builder()
         .https_only(https_only)
         .user_agent("soundpad")
@@ -240,12 +245,17 @@ fn agent(https_only: bool) -> Agent {
     config.build().new_agent()
 }
 
-fn get(agent: &Agent, url: &str) -> Result<impl Read + use<>, String> {
-    let response = agent
-        .get(url)
-        .header("Cache-Control", "no-cache")
-        .call()
-        .map_err(text)?;
+pub(crate) fn get(
+    agent: &Agent,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<impl Read + use<>, String> {
+    let request = headers
+        .iter()
+        .fold(agent.get(url), |request, (name, value)| {
+            request.header(*name, *value)
+        });
+    let response = request.call().map_err(text)?;
     let expected = response.body().content_length();
     let reader = response.into_body().into_reader();
     Ok(Exact { reader, expected })
@@ -270,7 +280,7 @@ impl<R: Read> Read for Exact<R> {
     }
 }
 
-fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
+pub(crate) fn copy(from: &mut impl Read, to: &mut impl Write, limit: u64) -> Result<(), String> {
     let copied = io::copy(&mut from.take(limit + 1), to).map_err(text)?;
     if copied > limit {
         return Err("el archivo es demasiado grande".into());

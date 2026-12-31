@@ -1,5 +1,6 @@
-import { AboutSlint } from "std-widgets.slint";
+import { AboutSlint, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Lang } from "lang.slint";
 import {
     Button, ButtonKind, Caption, Card, HotkeyBadge, Icon, IconButton, Icons, Label, SearchField,
     Slider, Toggle
@@ -13,6 +14,8 @@ export struct SoundRow {
     volume: float,
     playing: bool,
 }
+
+export { Theme, Lang }
 
 /// Lo que muestra la ventana y lo que pide la persona.
 export global Backend {
@@ -41,6 +44,16 @@ export global Backend {
     /// Sonido cuyo atajo se graba; "*" es el de detener todo.
     in-out property <string> capturing;
 
+    /// Diálogo para añadir un link, y cómo va.
+    in-out property <bool> link-open;
+    in-out property <bool> link-busy;
+    in-out property <string> link-status;
+    in-out property <string> link-error;
+
+    callback set-dark(bool);
+    callback set-english(bool);
+    callback add-link(string, string);
+    callback cancel-link();
     callback update();
     callback play(string);
     callback stop();
@@ -124,7 +137,7 @@ component Sidebar inherits Rectangle {
                         padding-left: 8px;
                         padding-right: 8px;
                         Text {
-                            text: Backend.connected ? "Conectado" : "Sin audio";
+                            text: Backend.connected ? Lang.t("Conectado", "Connected") : Lang.t("Sin audio", "No audio");
                             color: Backend.connected ? Theme.surface-alt : Theme.ink;
                             font-size: 12px;
                             font-weight: 500;
@@ -138,9 +151,9 @@ component Sidebar inherits Rectangle {
         VerticalLayout {
             spacing: 16px;
             alignment: start;
-            Caption { text: "VOLUMEN DE LOS SONIDOS"; }
+            Caption { text: Lang.t("VOLUMEN DE LOS SONIDOS", "SOUND VOLUME"); }
             VolumeControl {
-                label: "Lo que oyen los demás";
+                label: Lang.t("Lo que oyen los demás", "What others hear");
                 value: Backend.volume;
                 changed(value) => {
                     Backend.volume = value;
@@ -148,7 +161,7 @@ component Sidebar inherits Rectangle {
                 }
             }
             VolumeControl {
-                label: "Lo que oyes tú";
+                label: Lang.t("Lo que oyes tú", "What you hear");
                 value: Backend.monitor-volume;
                 enabled: Backend.monitor;
                 changed(value) => {
@@ -158,13 +171,13 @@ component Sidebar inherits Rectangle {
             }
             HorizontalLayout {
                 Label {
-                    text: "Oírlos yo también";
+                    text: Lang.t("Oírlos yo también", "Hear them too");
                     horizontal-stretch: 1;
                 }
                 VerticalLayout {
                     alignment: center;
                     Toggle {
-                        label: "Oír los sonidos en tus auriculares";
+                        label: Lang.t("Oír los sonidos en tus auriculares", "Hear the sounds in your headphones");
                         checked: Backend.monitor;
                         toggled => {
                             Backend.monitor = !Backend.monitor;
@@ -184,16 +197,16 @@ component Sidebar inherits Rectangle {
         if Backend.connected: VerticalLayout {
             spacing: 16px;
             alignment: start;
-            Caption { text: "TU MICRÓFONO"; }
+            Caption { text: Lang.t("TU MICRÓFONO", "YOUR MICROPHONE"); }
             HorizontalLayout {
                 Label {
-                    text: "Proteger el volumen";
+                    text: Lang.t("Proteger el volumen", "Protect the volume");
                     horizontal-stretch: 1;
                 }
                 VerticalLayout {
                     alignment: center;
                     Toggle {
-                        label: "Impedir que otras apps cambien el volumen del micrófono";
+                        label: Lang.t("Impedir que otras apps cambien el volumen del micrófono", "Stop other apps from changing the microphone volume");
                         checked: Backend.protect-mic;
                         toggled => {
                             Backend.protect-mic = !Backend.protect-mic;
@@ -203,7 +216,7 @@ component Sidebar inherits Rectangle {
                 }
             }
             VolumeControl {
-                label: "Mantener en";
+                label: Lang.t("Mantener en", "Keep at");
                 value: Backend.mic-level;
                 enabled: Backend.protect-mic;
                 changed(value) => {
@@ -216,11 +229,28 @@ component Sidebar inherits Rectangle {
         Rectangle { vertical-stretch: 1; }
 
         HorizontalLayout {
-            alignment: start;
+            spacing: 8px;
             Button {
-                text: "Acerca de";
+                text: Lang.t("Acerca de", "About");
                 kind: ButtonKind.outline;
                 clicked => { root.about(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: Lang.english ? "ES" : "EN";
+                label: Lang.english ? "Cambiar a español" : "Switch to English";
+                clicked => {
+                    Lang.english = !Lang.english;
+                    Backend.set-english(Lang.english);
+                }
+            }
+            IconButton {
+                label: Theme.dark ? Lang.t("Modo claro", "Light mode") : Lang.t("Modo oscuro", "Dark mode");
+                icon: Theme.dark ? Icons.sun : Icons.moon;
+                clicked => {
+                    Theme.dark = !Theme.dark;
+                    Backend.set-dark(Theme.dark);
+                }
             }
         }
     }
@@ -241,7 +271,7 @@ component SoundItem inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
-                label: (root.sound.playing ? "Reiniciar " : "Reproducir ") + root.sound.name;
+                label: (root.sound.playing ? Lang.t("Reiniciar ", "Restart ") : Lang.t("Reproducir ", "Play ")) + root.sound.name;
                 icon: root.sound.playing ? Icons.restart : Icons.play;
                 filled: !root.sound.playing;
                 ink: Theme.surface-alt;
@@ -267,7 +297,7 @@ component SoundItem inherits Rectangle {
                     padding-left: 8px;
                     padding-right: 8px;
                     Text {
-                        text: "Sonando";
+                        text: Lang.t("Sonando", "Playing");
                         color: Theme.surface-alt;
                         font-size: 12px;
                         font-weight: 500;
@@ -288,7 +318,7 @@ component SoundItem inherits Rectangle {
         if Backend.capturing == root.sound.id && root.sound.hotkey != "": VerticalLayout {
             alignment: center;
             Button {
-                text: "Quitar";
+                text: Lang.t("Quitar", "Remove");
                 kind: ButtonKind.outline;
                 clicked => { Backend.clear-hotkey(root.sound.id); }
             }
@@ -297,7 +327,7 @@ component SoundItem inherits Rectangle {
             alignment: center;
             Slider {
                 width: 96px;
-                label: "Volumen de " + root.sound.name;
+                label: Lang.t("Volumen de ", "Volume of ") + root.sound.name;
                 value: root.sound.volume;
                 maximum: 200;
                 changed(value) => { root.volume-changed(value); }
@@ -312,7 +342,7 @@ component SoundItem inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
-                label: "Borrar " + root.sound.name;
+                label: Lang.t("Borrar ", "Delete ") + root.sound.name;
                 icon: Icons.trash;
                 hover-ink: Theme.ember;
                 clicked => { root.confirming = true; }
@@ -325,21 +355,21 @@ component SoundItem inherits Rectangle {
         padding-right: 12px;
         spacing: 8px;
         Label {
-            text: "¿Borrar \"" + root.sound.name + "\" de la lista?";
+            text: Lang.t("¿Borrar \"", "Delete \"") + root.sound.name + Lang.t("\" de la lista?", "\" from the list?");
             horizontal-stretch: 1;
             min-width: 60px;
         }
         VerticalLayout {
             alignment: center;
             Button {
-                text: "Cancelar";
+                text: Lang.t("Cancelar", "Cancel");
                 clicked => { root.confirming = false; }
             }
         }
         VerticalLayout {
             alignment: center;
             Button {
-                text: "Borrar";
+                text: Lang.t("Borrar", "Delete");
                 kind: ButtonKind.destructive;
                 clicked => { Backend.remove(root.sound.id); }
             }
@@ -380,7 +410,7 @@ component Message inherits VerticalLayout {
 
 component About inherits Rectangle {
     callback close;
-    background: #0a0a0a66;
+    background: Theme.scrim;
     // Evita que los clics lleguen a lo que hay detrás.
     TouchArea { clicked => { root.close(); } }
     Card {
@@ -397,7 +427,7 @@ component About inherits Rectangle {
                 color: Theme.ink;
             }
             Text {
-                text: "Añade sonidos a tu micrófono para Discord, WhatsApp y juegos.\n\nTipografía Geist, con licencia SIL OFL 1.1.";
+                text: Lang.t("Añade sonidos a tu micrófono para Discord, WhatsApp y juegos.\n\nTipografía Geist, con licencia SIL OFL 1.1.", "Adds sounds to your microphone for Discord, WhatsApp and games.\n\nGeist typeface, licensed under SIL OFL 1.1.");
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
@@ -408,7 +438,7 @@ component About inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 if Backend.connected: Button {
-                    text: "Quitar del micrófono";
+                    text: Lang.t("Quitar del micrófono", "Remove from microphone");
                     kind: ButtonKind.destructive;
                     clicked => {
                         Backend.remove-filter();
@@ -417,7 +447,7 @@ component About inherits Rectangle {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Button {
-                    text: "Cerrar";
+                    text: Lang.t("Cerrar", "Close");
                     clicked => { root.close(); }
                 }
             }
@@ -428,7 +458,7 @@ component About inherits Rectangle {
 /// Explica lo que cambia en Windows antes de hacerlo.
 component Activate inherits Rectangle {
     callback close;
-    background: #0a0a0a66;
+    background: Theme.scrim;
     TouchArea { clicked => { root.close(); } }
     Card {
         width: 440px;
@@ -438,25 +468,25 @@ component Activate inherits Rectangle {
             padding: 20px;
             spacing: 16px;
             Text {
-                text: "Activar en tu micrófono";
+                text: Lang.t("Activar en tu micrófono", "Turn on for your microphone");
                 font-size: 18px;
                 font-weight: 600;
                 color: Theme.ink;
             }
             Text {
-                text: "Tus sonidos saldrán por tu micrófono de siempre, sin elegir nada en Discord ni WhatsApp. Windows te pedirá permiso, y el sonido del PC se cortará unos segundos.";
+                text: Lang.t("Tus sonidos saldrán por tu micrófono de siempre, sin elegir nada en Discord ni WhatsApp. Windows te pedirá permiso, y el sonido del PC se cortará unos segundos.", "Your sounds will come out of your usual microphone, with nothing to choose in Discord or WhatsApp. Windows will ask for your permission, and the PC's sound will cut out for a few seconds.");
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
             }
             Text {
-                text: "Antes de seguir, ten en cuenta que esto apaga una protección de Windows que solo admite filtros de audio firmados. Los juegos con antitrampas, como Valorant o Fortnite, podrían no abrir o sancionar tu cuenta. Si juegas a alguno, no lo actives.";
+                text: Lang.t("Antes de seguir, ten en cuenta que esto apaga una protección de Windows que solo admite filtros de audio firmados. Los juegos con antitrampas, como Valorant o Fortnite, podrían no abrir o sancionar tu cuenta. Si juegas a alguno, no lo actives.", "Before you continue, keep in mind that this turns off a Windows protection that only allows signed audio filters. Games with anti-cheat, like Valorant or Fortnite, might not open or could penalize your account. If you play any of them, don't turn it on.");
                 font-size: 14px;
                 color: Theme.ink;
                 wrap: word-wrap;
             }
             Text {
-                text: "Puedes quitarlo cuando quieras desde \"Acerca de\" o desde el menú Inicio.";
+                text: Lang.t("Puedes quitarlo cuando quieras desde \"Acerca de\" o desde el menú Inicio.", "You can remove it any time from \"About\" or from the Start menu.");
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
@@ -465,11 +495,11 @@ component Activate inherits Rectangle {
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
                 Button {
-                    text: "Cancelar";
+                    text: Lang.t("Cancelar", "Cancel");
                     clicked => { root.close(); }
                 }
                 Button {
-                    text: "Activar";
+                    text: Lang.t("Activar", "Turn on");
                     kind: ButtonKind.filled;
                     clicked => {
                         Backend.install-filter();
@@ -481,12 +511,79 @@ component Activate inherits Rectangle {
     }
 }
 
+/// Pide un link y baja su sonido.
+component AddLink inherits Rectangle {
+    callback close;
+    background: Theme.scrim;
+    function start() {
+        if (!Backend.link-busy && link.text != "") {
+            Backend.link-error = "";
+            Backend.link-busy = true;
+            Backend.add-link(link.text, name.text);
+        }
+    }
+    TouchArea { }
+    Card {
+        width: 440px;
+        height: content.min-height;
+        content := VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            Text {
+                text: Lang.t("Añadir desde un link", "Add from a link");
+                font-size: 18px;
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            Text {
+                text: Lang.t("TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud y más. Hasta 5 minutos.", "TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud and more. Up to 5 minutes.");
+                font-size: 14px;
+                color: Theme.mid-gray;
+                wrap: word-wrap;
+            }
+            link := SearchField {
+                icon: Icons.link;
+                placeholder: Lang.t("Pega el link aquí", "Paste the link here");
+                enabled: !Backend.link-busy;
+                accepted => { root.start(); }
+            }
+            name := SearchField {
+                icon: Icons.edit;
+                placeholder: Lang.t("Nombre (opcional)", "Name (optional)");
+                enabled: !Backend.link-busy;
+                accepted => { root.start(); }
+            }
+            if Backend.link-busy || Backend.link-error != "": Text {
+                text: Backend.link-busy ? Backend.link-status : Backend.link-error;
+                font-size: 14px;
+                color: Backend.link-busy ? Theme.mid-gray : Theme.ember;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: Lang.t("Cancelar", "Cancel");
+                    clicked => { root.close(); }
+                }
+                Button {
+                    text: Backend.link-busy ? Lang.t("Bajando…", "Downloading…") : Lang.t("Añadir", "Add");
+                    kind: ButtonKind.filled;
+                    enabled: !Backend.link-busy && link.text != "";
+                    clicked => { root.start(); }
+                }
+            }
+        }
+    }
+    init => { link.focus-input(); }
+}
+
 export component MainWindow inherits Window {
     title: "Soundpad";
     icon: @image-url("icon.png");
     preferred-width: 880px;
     preferred-height: 600px;
-    min-width: 760px;
+    min-width: 860px;
     min-height: 520px;
     background: Theme.canvas;
     default-font-family: "Geist";
@@ -494,6 +591,11 @@ export component MainWindow inherits Window {
 
     in-out property <bool> about-open;
     in-out property <bool> activate-open;
+
+    // Para el logotipo de Slint, que trae su propio tema.
+    property <bool> dark: Theme.dark;
+    changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
 
     HorizontalLayout {
         Sidebar {
@@ -507,7 +609,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 SearchField {
-                    placeholder: "Buscar sonidos";
+                    placeholder: Lang.t("Buscar sonidos", "Search sounds");
                     text <=> Backend.query;
                     edited(text) => { Backend.search(text); }
                 }
@@ -522,12 +624,22 @@ export component MainWindow inherits Window {
                     }
                 }
                 Button {
-                    text: "Detener todo";
+                    text: Lang.t("Detener todo", "Stop all");
                     kind: ButtonKind.outline;
                     clicked => { Backend.stop(); }
                 }
+                IconButton {
+                    label: Lang.t("Añadir desde un link", "Add from a link");
+                    icon: Icons.link;
+                    ink: Theme.ink;
+                    hover-fill: Theme.hairline;
+                    clicked => {
+                        Backend.link-error = "";
+                        Backend.link-open = true;
+                    }
+                }
                 Button {
-                    text: "Añadir";
+                    text: Lang.t("Añadir", "Add");
                     icon: Icons.plus;
                     kind: ButtonKind.filled;
                     clicked => { Backend.add(); }
@@ -549,7 +661,7 @@ export component MainWindow inherits Window {
                     if Backend.needs-filter: VerticalLayout {
                         alignment: center;
                         Button {
-                            text: "Activar";
+                            text: Lang.t("Activar", "Turn on");
                             kind: ButtonKind.filled;
                             clicked => { root.activate-open = true; }
                         }
@@ -563,11 +675,11 @@ export component MainWindow inherits Window {
                     padding-left: 20px;
                     spacing: 16px;
                     Label {
-                        text: "La versión " + Backend.new-version + " está lista";
+                        text: Lang.t("La versión ", "Version ") + Backend.new-version + Lang.t(" está lista", " is ready");
                         horizontal-stretch: 1;
                     }
                     Button {
-                        text: "Reiniciar para actualizar";
+                        text: Lang.t("Reiniciar para actualizar", "Restart to update");
                         kind: ButtonKind.filled;
                         clicked => { Backend.update(); }
                     }
@@ -579,14 +691,14 @@ export component MainWindow inherits Window {
                 if Backend.total == 0: Message {
                     width: parent.width;
                     height: parent.height;
-                    title: "Todavía no hay sonidos";
-                    body: "Arrastra archivos de audio aquí o pulsa Añadir.";
+                    title: Lang.t("Todavía no hay sonidos", "No sounds yet");
+                    body: Lang.t("Arrastra audios o videos aquí, pulsa Añadir o pega un link.", "Drag audio or video files here, press Add, or paste a link.");
                 }
                 if Backend.total > 0 && Backend.sounds.length == 0: Message {
                     width: parent.width;
                     height: parent.height;
-                    title: "Sin resultados";
-                    body: "Ningún sonido se llama así.";
+                    title: Lang.t("Sin resultados", "No results");
+                    body: Lang.t("Ningún sonido se llama así.", "No sound has that name.");
                 }
                 flick := Flickable {
                     x: 1px;
@@ -649,6 +761,15 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         close => { root.about-open = false; }
+    }
+    if Backend.link-open: AddLink {
+        width: root.width;
+        height: root.height;
+        close => {
+            Backend.link-open = false;
+            Backend.link-busy = false;
+            Backend.cancel-link();
+        }
     }
     if root.activate-open: Activate {
         width: root.width;

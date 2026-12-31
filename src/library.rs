@@ -10,6 +10,7 @@ use std::{
 use crate::{
     hotkey::Hotkey,
     mixer::loudness,
+    say,
     settings::{Entry, Settings},
     sound::{self, Sound},
 };
@@ -29,8 +30,12 @@ pub struct Library {
 impl Library {
     /// El segundo valor indica que los ajustes estaban dañados.
     pub fn open(dir: PathBuf) -> Result<(Self, bool), String> {
-        let (settings, damaged) =
-            Settings::load(&dir).map_err(|e| format!("no pude leer los ajustes: {e}"))?;
+        let (settings, damaged) = Settings::load(&dir).map_err(|e| {
+            say!(
+                "no pude leer los ajustes: {e}",
+                "couldn't read the settings: {e}"
+            )
+        })?;
         let library = Self {
             dir,
             settings,
@@ -41,9 +46,16 @@ impl Library {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        self.settings
-            .save(&self.dir)
-            .map_err(|e| format!("no pude guardar los ajustes: {e}"))
+        self.settings.save(&self.dir).map_err(|e| {
+            say!(
+                "no pude guardar los ajustes: {e}",
+                "couldn't save the settings: {e}"
+            )
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn sounds_dir(&self) -> PathBuf {
@@ -52,23 +64,34 @@ impl Library {
 
     /// Copia el archivo y lo añade al final. Devuelve su posición.
     pub fn add(&mut self, source: &Path) -> Result<usize, String> {
-        let sound: Sound = Arc::new(sound::decode(source)?);
         let name = source
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .ok_or("la ruta no es un archivo")?;
+            .ok_or_else(|| say!("la ruta no es un archivo", "the path is not a file"))?;
+        self.add_as(source, name)
+    }
+
+    /// Como [`Library::add`], con el nombre que eligió la persona.
+    pub fn add_as(&mut self, source: &Path, name: String) -> Result<usize, String> {
+        let sound: Sound = Arc::new(sound::decode(source)?);
+        let base = file_name(&name);
         let extension = source
             .extension()
             .map(|e| format!(".{}", e.to_string_lossy()))
             .unwrap_or_default();
 
         let folder = self.sounds_dir();
-        let copy_error = |e| format!("no pude copiar el archivo: {e}");
+        let copy_error = |e| {
+            say!(
+                "no pude copiar el archivo: {e}",
+                "couldn't copy the file: {e}"
+            )
+        };
         fs::create_dir_all(&folder).map_err(copy_error)?;
-        let mut file = format!("{name}{extension}");
+        let mut file = format!("{base}{extension}");
         let mut number = 2;
         while folder.join(&file).exists() {
-            file = format!("{name} ({number}){extension}");
+            file = format!("{base} ({number}){extension}");
             number += 1;
         }
         fs::copy(source, folder.join(&file)).map_err(copy_error)?;
@@ -105,10 +128,12 @@ impl Library {
     }
 
     pub fn entry(&self, index: usize) -> Result<&Entry, String> {
-        self.settings
-            .sounds
-            .get(index)
-            .ok_or_else(|| "no hay un sonido con ese número".into())
+        self.settings.sounds.get(index).ok_or_else(|| {
+            say!(
+                "no hay un sonido con ese número",
+                "there's no sound with that number"
+            )
+        })
     }
 
     /// Posición del sonido guardado en `file`, que lo identifica.
@@ -138,8 +163,11 @@ impl Library {
             && owner != Some(index)
         {
             return Err(match owner {
-                Some(i) => format!("ese atajo ya lo usa \"{}\"", self.settings.sounds[i].name),
-                None => "ese atajo ya lo usa detener todo".into(),
+                Some(i) => used_by(&self.settings.sounds[i].name),
+                None => say!(
+                    "ese atajo ya lo usa detener todo",
+                    "that shortcut is already used by stop all"
+                ),
             });
         }
         self.settings.sounds[index].hotkey = hotkey;
@@ -148,8 +176,7 @@ impl Library {
 
     pub fn set_stop_hotkey(&mut self, hotkey: Option<Hotkey>) -> Result<(), String> {
         if let Some(Some(owner)) = hotkey.and_then(|h| self.hotkey_owner(h)) {
-            let name = &self.settings.sounds[owner].name;
-            return Err(format!("ese atajo ya lo usa \"{name}\""));
+            return Err(used_by(&self.settings.sounds[owner].name));
         }
         self.settings.stop_hotkey = hotkey;
         self.save()
@@ -174,6 +201,30 @@ impl Library {
         while total > self.cache_limit && self.cache.len() > 1 {
             total -= self.cache.remove(0).1.bytes();
         }
+    }
+}
+
+fn used_by(name: &str) -> String {
+    say!(
+        "ese atajo ya lo usa \"{name}\"",
+        "that shortcut is already used by \"{name}\""
+    )
+}
+
+/// El nombre, sin lo que Windows no admite en un archivo.
+fn file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .take(100)
+        .collect();
+    match clean.trim().trim_end_matches('.') {
+        "" => "sonido".into(),
+        clean => clean.into(),
     }
 }
 
@@ -208,6 +259,16 @@ mod tests {
         assert!(!library.sounds_dir().join("Mi sonido.wav").exists());
         assert!(library.sound(0).is_ok());
         assert!(library.sound(1).is_err());
+    }
+
+    #[test]
+    fn keeps_the_chosen_name() {
+        let (_dir, mut library, source) = library();
+        let index = library.add_as(&source, "¿Qué? a/b".into()).unwrap();
+        let entry = library.entry(index).unwrap();
+        assert_eq!((&*entry.name, &*entry.file), ("¿Qué? a/b", "¿Qué_ a_b.wav"));
+        assert!(library.sound(index).is_ok());
+        assert_eq!(file_name(" .. "), "sonido");
     }
 
     #[test]
