@@ -20,6 +20,9 @@ use soundpad_core::update::{
 
 use super::system;
 
+/// Abrir sin mostrar la ventana, solo con el icono junto al reloj.
+pub const HIDDEN_ARG: &str = "--oculto";
+
 /// La app se cierra en un momento; de sobra para un PC lento.
 const CLOSING: Duration = Duration::from_secs(30);
 /// Si la app no llega abierta hasta aquí, se considera que falló al abrir.
@@ -37,7 +40,7 @@ pub fn install_if_asked(data: &Path) -> bool {
     let Some(target) = args.next().map(PathBuf::from) else {
         return true;
     };
-    let reopen = args.next().is_some();
+    let reopen = args.next();
     // Si hay dos a la vez, la segunda espera y encuentra el trabajo hecho.
     let _turn = system::wait_turn("Local\\Kyouho.Soundpad.Instalar", CLOSING);
     let result = std::env::current_exe()
@@ -56,8 +59,11 @@ pub fn install_if_asked(data: &Path) -> bool {
     if let Err(error) = &result {
         log(data, &format!("no se instaló: {error}"));
     }
-    if reopen {
+    if let Some(how) = reopen {
         let mut command = Command::new(&target);
+        if how == HIDDEN_ARG {
+            command.arg(HIDDEN_ARG);
+        }
         if result.is_err() {
             command.arg(SKIP_ARG);
         }
@@ -78,6 +84,10 @@ fn retry_command(new: &Path, target: &Path) -> String {
 
 pub fn skips_install() -> bool {
     std::env::args_os().any(|arg| arg == SKIP_ARG)
+}
+
+pub fn starts_hidden() -> bool {
+    std::env::args_os().any(|arg| arg == HIDDEN_ARG)
 }
 
 /// Vuelve a abrir esta misma versión, si no se pudo instalar la nueva.
@@ -133,7 +143,11 @@ impl AutoUpdate {
             let mut command = Command::new(ready.program);
             command.arg(INSTALL_ARG).arg(target);
             if reopen {
-                command.arg("--abrir");
+                command.arg(if starts_hidden() {
+                    HIDDEN_ARG
+                } else {
+                    "--abrir"
+                });
             }
             command.spawn()
         });

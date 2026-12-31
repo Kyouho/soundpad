@@ -16,6 +16,7 @@ export struct SoundRow {
 }
 
 export { Theme, Lang }
+export { Tray } from "tray.slint";
 
 /// Lo que muestra la ventana y lo que pide la persona.
 export global Backend {
@@ -66,6 +67,11 @@ export global Backend {
     callback stop-preview();
     callback save-edit(int, int);
     callback close-edit();
+    in-out property <bool> autostart;
+    in-out property <bool> keep-open;
+
+    callback set-autostart(bool);
+    callback set-keep-open(bool);
     callback set-dark(bool);
     callback set-english(bool);
     callback add-link(string, string);
@@ -259,7 +265,7 @@ component Sidebar inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             Button {
-                text: Lang.t("Acerca de", "About");
+                text: Lang.t("Ajustes", "Settings");
                 kind: ButtonKind.outline;
                 clicked => { root.about(); }
             }
@@ -443,21 +449,77 @@ component Message inherits VerticalLayout {
     }
 }
 
+/// Un interruptor con su explicación.
+component Option inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> checked;
+    callback toggled;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Label { text: root.title; }
+        Text {
+            text: root.hint;
+            font-size: 12px;
+            color: Theme.mid-gray;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            label: root.title;
+            checked: root.checked;
+            toggled => { root.toggled(); }
+        }
+    }
+}
+
 component About inherits Rectangle {
     callback close;
     background: Theme.scrim;
     // Evita que los clics lleguen a lo que hay detrás.
     TouchArea { clicked => { root.close(); } }
     Card {
-        width: 380px;
+        width: 440px;
         height: content.min-height;
         TouchArea { }
         content := VerticalLayout {
             padding: 20px;
             spacing: 16px;
             Text {
-                text: "Soundpad " + Backend.version;
+                text: Lang.t("Ajustes", "Settings");
                 font-size: 18px;
+                font-weight: 600;
+                color: Theme.ink;
+            }
+            Option {
+                title: Lang.t("Iniciar con Windows", "Start with Windows");
+                hint: Lang.t("Se abre sin ventana, con su icono junto al reloj.", "It opens without a window, with its icon next to the clock.");
+                checked: Backend.autostart;
+                toggled => {
+                    Backend.autostart = !Backend.autostart;
+                    Backend.set-autostart(Backend.autostart);
+                }
+            }
+            Option {
+                title: Lang.t("Seguir abierta al cerrar la ventana", "Stay open when closing the window");
+                hint: Lang.t("Las teclas siguen funcionando. Se cierra del todo desde su icono junto al reloj.", "The shortcuts keep working. Quit from its icon next to the clock.");
+                checked: Backend.keep-open;
+                toggled => {
+                    Backend.keep-open = !Backend.keep-open;
+                    Backend.set-keep-open(Backend.keep-open);
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.hairline;
+            }
+            Text {
+                text: Lang.t("Acerca de Soundpad ", "About Soundpad ") + Backend.version;
+                font-size: 14px;
                 font-weight: 600;
                 color: Theme.ink;
             }
@@ -521,7 +583,7 @@ component Activate inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: Lang.t("Puedes quitarlo cuando quieras desde \"Acerca de\" o desde el menú Inicio.", "You can remove it any time from \"About\" or from the Start menu.");
+                text: Lang.t("Puedes quitarlo cuando quieras desde \"Ajustes\" o desde el menú Inicio.", "You can remove it any time from \"Settings\" or from the Start menu.");
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
@@ -877,9 +939,9 @@ component Editor inherits Rectangle {
 export component MainWindow inherits Window {
     title: "Soundpad";
     icon: @image-url("icon.png");
-    preferred-width: 920px;
+    preferred-width: 960px;
     preferred-height: 600px;
-    min-width: 910px;
+    min-width: 940px;
     min-height: 520px;
     background: Theme.canvas;
     default-font-family: "Geist";
@@ -924,11 +986,11 @@ export component MainWindow inherits Window {
                     kind: ButtonKind.outline;
                     clicked => { Backend.stop(); }
                 }
-                IconButton {
-                    label: Lang.t("Añadir desde un link", "Add from a link");
+                Button {
+                    text: Lang.t("Pegar link", "Paste link");
+                    label: Lang.t("Añadir el sonido de un link", "Add the sound from a link");
                     icon: Icons.link;
-                    ink: Theme.ink;
-                    hover-fill: Theme.hairline;
+                    kind: ButtonKind.outline;
                     clicked => {
                         Backend.link-error = "";
                         Backend.link-open = true;
@@ -1026,27 +1088,6 @@ export component MainWindow inherits Window {
         }
     }
 
-    if Backend.notice != "": Rectangle {
-        x: 248px + (root.width - 248px - self.width) / 2;
-        y: root.height - self.height - 32px;
-        width: min(message.preferred-width + 32px, root.width - 248px - 40px);
-        height: message.preferred-height + 20px;
-        border-radius: Theme.radius-control;
-        background: Theme.ink-soft;
-        accessible-role: text;
-        accessible-label: Backend.notice;
-        message := Text {
-            width: parent.width - 32px;
-            text: Backend.notice;
-            font-size: 14px;
-            color: Theme.surface-alt;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
-        }
-        TouchArea { clicked => { Backend.notice = ""; } }
-    }
-
     Timer {
         interval: 6s;
         running: Backend.notice != "";
@@ -1080,5 +1121,27 @@ export component MainWindow inherits Window {
         width: root.width;
         height: root.height;
         close => { root.activate-open = false; }
+    }
+
+    // De último, para que se vea también sobre un diálogo.
+    if Backend.notice != "": Rectangle {
+        x: 248px + (root.width - 248px - self.width) / 2;
+        y: root.height - self.height - 32px;
+        width: min(message.preferred-width + 32px, root.width - 248px - 40px);
+        height: message.preferred-height + 20px;
+        border-radius: Theme.radius-control;
+        background: Theme.ink-soft;
+        accessible-role: text;
+        accessible-label: Backend.notice;
+        message := Text {
+            width: parent.width - 32px;
+            text: Backend.notice;
+            font-size: 14px;
+            color: Theme.surface-alt;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        TouchArea { clicked => { Backend.notice = ""; } }
     }
 }

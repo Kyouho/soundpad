@@ -16,13 +16,17 @@ Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 Abajo a la izquierda se cambia el idioma (español o inglés) y el modo oscuro.
 
+### Tenerlo siempre listo
+
+Los atajos solo funcionan con el programa abierto. En "Ajustes" hay dos opciones, apagadas al principio: **Iniciar con Windows**, que lo abre sin ventana, y **Seguir abierta al cerrar la ventana**, que lo deja junto al reloj. Desde ese icono se abre, se detienen los sonidos o se cierra del todo.
+
 ### Recortar un sonido
 
 El botón de las tijeras abre un editor pequeño: arrastra los extremos sobre la onda para elegir desde dónde y hasta dónde suena, y afina con − y +. "Escuchar" suena solo en tus auriculares, no por el micrófono. El archivo no cambia, así que "Usar completo" lo deja como estaba.
 
 ### Sonidos desde un link
 
-El botón del eslabón baja el sonido de un video o audio de TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud y muchos otros sitios, de hasta 5 minutos. Los links privados o que piden una cuenta no sirven. Baja solo lo que tengas permiso de usar.
+**Pegar link** baja el sonido de un video o audio de TikTok, YouTube, Instagram, X, Facebook, Pinterest, SoundCloud y muchos otros sitios, de hasta 5 minutos. Los links privados o que piden una cuenta no sirven. Baja solo lo que tengas permiso de usar.
 
 Las descargas las hace [yt-dlp](https://github.com/yt-dlp/yt-dlp), que la app baja de su página oficial la primera vez (unos 25 MB) y renueva cuando hace falta, en `%APPDATA%\Soundpad\links`. Los links de X pasan por [FxTwitter](https://github.com/FxEmbed/FxEmbed), porque X no deja entrar a yt-dlp.
 
@@ -32,13 +36,13 @@ Al activarlo, el soundpad pone un filtro de audio en tu micrófono. Como no est�
 
 **Si juegas a algo con antitrampas (Valorant, Fortnite y otros), no lo actives:** el juego podría no abrir o sancionar tu cuenta.
 
-Se quita desde "Acerca de" > "Quitar del micrófono", o desde el menú Inicio con "Quitar filtro del soundpad", aunque ya hayas borrado el programa. Windows queda como estaba.
+Se quita desde "Ajustes" > "Quitar del micrófono", o desde el menú Inicio con "Quitar filtro del soundpad", aunque ya hayas borrado el programa. Windows queda como estaba.
 
 Algunos micrófonos no admiten filtros de Windows. En ese caso el soundpad lo avisa y no cambia nada.
 
 ## Actualizaciones
 
-El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar la ventana, o al pulsar "Reiniciar para actualizar". Si se va la luz mientras se instala, Windows termina la instalación al volver a iniciar sesión. Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
+El programa busca una versión nueva al abrirse y cada 15 minutos, la baja sin interrumpir y comprueba su firma. Se instala al cerrar el programa, o al pulsar "Reiniciar para actualizar". Si se va la luz mientras se instala, Windows termina la instalación al volver a iniciar sesión. Los fallos quedan en `%APPDATA%\Soundpad\actualizaciones.log`.
 
 ### Publicar una versión
 
@@ -64,4 +68,4 @@ Los textos van en español y en inglés, uno al lado del otro: `Lang.t("…", "�
 
 ## Licencias de terceros
 
-La interfaz usa [Slint](https://slint.dev) con su licencia gratuita, que pide mostrar el crédito de "Acerca de". La tipografía es [Geist](https://github.com/vercel/geist-font), con licencia SIL OFL 1.1 (`ui/fonts/OFL.txt`).
+La interfaz usa [Slint](https://slint.dev) con su licencia gratuita, que pide mostrar su crédito, que está en "Ajustes". La tipografía es [Geist](https://github.com/vercel/geist-font), con licencia SIL OFL 1.1 (`ui/fonts/OFL.txt`).

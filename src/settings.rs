@@ -21,8 +21,43 @@ pub struct Settings {
     pub monitor_volume: u8,
     pub dark: bool,
     pub english: bool,
+    /// Al cerrar la ventana, seguir junto al reloj.
+    pub keep_open: bool,
+    pub window: Option<WindowSize>,
     pub stop_hotkey: Option<Hotkey>,
     pub sounds: Vec<Entry>,
+}
+
+/// Cómo dejó la persona la ventana. Las medidas no dependen de la escala de la
+/// pantalla y son las que tiene sin maximizar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSize {
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+impl WindowSize {
+    /// Maximizada conserva las medidas de antes, para volver a ellas.
+    pub fn resized(before: Option<Self>, width: u32, height: u32, maximized: bool) -> Self {
+        match before {
+            Some(before) if maximized => Self {
+                maximized,
+                ..before
+            },
+            // Todavía no se sabe qué medidas tenía.
+            None if maximized => Self {
+                maximized,
+                ..Self::default()
+            },
+            _ => Self {
+                width,
+                height,
+                maximized,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +97,8 @@ impl Default for Settings {
             monitor_volume: 50,
             dark: false,
             english: false,
+            keep_open: false,
+            window: None,
             stop_hotkey: Some(Hotkey::default_stop()),
             sounds: Vec::new(),
         }
@@ -109,6 +146,11 @@ mod tests {
         );
         let settings = Settings {
             volume: 35,
+            window: Some(WindowSize {
+                width: 1_000,
+                height: 700,
+                maximized: true,
+            }),
             sounds: vec![Entry {
                 name: "Risa".into(),
                 file: "Risa.mp3".into(),
@@ -122,6 +164,14 @@ mod tests {
         settings.save(dir.path()).unwrap();
         settings.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()).unwrap(), (settings, false));
+    }
+
+    #[test]
+    fn remembers_the_size_from_before_maximizing() {
+        let normal = WindowSize::resized(None, 1_000, 700, false);
+        let big = WindowSize::resized(Some(normal), 1_920, 1_000, true);
+        assert_eq!((big.width, big.height, big.maximized), (1_000, 700, true));
+        assert_eq!(WindowSize::resized(Some(big), 1_000, 700, false), normal);
     }
 
     #[test]

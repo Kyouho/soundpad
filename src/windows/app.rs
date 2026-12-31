@@ -21,6 +21,7 @@ use soundpad_core::{
     links::{Found, Links},
     mixer::loudness,
     say,
+    settings::WindowSize,
     sound::Sound,
 };
 
@@ -63,6 +64,9 @@ pub enum Event {
     Monitor(bool),
     Dark(bool),
     English(bool),
+    KeepOpen(bool),
+    /// Ancho, alto y si está maximizada.
+    Resized(u32, u32, bool),
     ProtectMic(bool),
     MicLevel(f32),
     /// Otro programa cambió el volumen del micrófono en Windows.
@@ -333,6 +337,18 @@ impl<S: Screen> App<S> {
                 self.unsaved = true;
                 lang::set_english(on);
                 self.show();
+            }
+            Event::KeepOpen(on) => {
+                self.library.settings.keep_open = on;
+                self.unsaved = true;
+            }
+            Event::Resized(width, height, maximized) => {
+                let before = self.library.settings.window;
+                let size = WindowSize::resized(before, width, height, maximized);
+                if before != Some(size) {
+                    self.library.settings.window = Some(size);
+                    self.unsaved = true;
+                }
             }
             Event::ProtectMic(on) => {
                 self.library.settings.protect_mic = on;

@@ -109,9 +109,9 @@ fn main() {
     ui.set_activate_open(state == "activar");
 
     let (width, height) = if options.contains(&"angosto") {
-        ((910.0 * scale) as u32, (520.0 * scale) as u32)
+        ((940.0 * scale) as u32, (520.0 * scale) as u32)
     } else {
-        ((920.0 * scale) as u32, (600.0 * scale) as u32)
+        ((960.0 * scale) as u32, (600.0 * scale) as u32)
     };
     window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
         scale_factor: scale,
