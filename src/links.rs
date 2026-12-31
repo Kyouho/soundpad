@@ -15,6 +15,7 @@ use std::{
 };
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use ureq::ResponseExt;
 
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
 };
 
 const TOOL_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+const SUMS_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
 const MAX_TOOL: u64 = 100 * 1024 * 1024;
 const MAX_MEDIA: u64 = 100 * 1024 * 1024;
 const MAX_PAGE: u64 = 10 * 1024 * 1024;
@@ -170,7 +172,17 @@ impl Links {
             )
         };
         let partial = self.dir.join("yt-dlp.tmp");
-        save(&agent(true), TOOL_URL, &partial, MAX_TOOL, cancel).map_err(failed)?;
+        let agent = agent(true);
+        save(&agent, TOOL_URL, &partial, MAX_TOOL, cancel).map_err(failed)?;
+        let sums = page(&agent, SUMS_URL).map_err(failed)?;
+        let content = fs::read(&partial).map_err(|e| failed(e.to_string()))?;
+        if !matches_sum(&content, &String::from_utf8_lossy(&sums), "yt-dlp.exe") {
+            let _ = fs::remove_file(&partial);
+            return Err(failed(say!(
+                "el archivo no coincide con el oficial",
+                "the file doesn't match the official one"
+            )));
+        }
         fs::rename(&partial, tool).map_err(|e| failed(e.to_string()))
     }
 
@@ -217,6 +229,20 @@ impl Links {
             _ => Err(explain(&fs::read_to_string(&errors).unwrap_or_default())),
         }
     }
+}
+
+/// Compara con la lista "huella  archivo" que yt-dlp publica con cada versión.
+fn matches_sum(content: &[u8], sums: &str, name: &str) -> bool {
+    let expected = sums.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let sum = words.next()?;
+        (words.next()?.trim_start_matches('*') == name).then_some(sum)
+    });
+    let actual: String = Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    expected.is_some_and(|sum| sum.eq_ignore_ascii_case(&actual))
 }
 
 struct ToolError {
@@ -564,6 +590,16 @@ mod tests {
         ] {
             assert_eq!(clean_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn checks_the_official_sum() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sums = format!("{}  yt-dlp\n{abc}  yt-dlp.exe\n", "0".repeat(64));
+        assert!(matches_sum(b"abc", &sums, "yt-dlp.exe"));
+        assert!(!matches_sum(b"abd", &sums, "yt-dlp.exe"));
+        assert!(!matches_sum(b"abc", &sums, "yt-dlp"));
+        assert!(!matches_sum(b"abc", "", "yt-dlp.exe"));
     }
 
     #[test]
