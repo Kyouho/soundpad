@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Soundpad: mezcla la voz con sonidos y los envía a un cable de audio virtual.
+//! Soundpad: suma sonidos al micrófono.
 
 #[cfg(windows)]
 mod windows;

@@ -40,7 +40,7 @@ impl Feeder {
     pub fn start(settings: &Settings) -> Result<Self, String> {
         let link = soundpad_filtro::shared::for_soundpad()
             .map_err(|e| format!("no pude conectar con el filtro del micrófono: {e}"))?;
-        let (mixer, handle) = Mixer::new(None, RATE, 1, settings.volume.into());
+        let (mixer, handle) = Mixer::new(RATE, 1, settings.volume.into());
         let closing = Arc::new(AtomicBool::new(false));
         let thread = {
             let closing = closing.clone();

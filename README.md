@@ -18,17 +18,11 @@ Los sonidos y los ajustes se guardan en `%APPDATA%\Soundpad`.
 
 Al activarlo, el soundpad pone un filtro de audio en tu micrófono. Como no está firmado por Microsoft, también apaga la protección que solo admite filtros firmados (`DisableProtectedAudioDG`).
 
-**Si juegas a algo con antitrampas (Valorant, Fortnite y otros), no lo actives:** el juego podría no abrir o sancionar tu cuenta. Usa VB-CABLE.
+**Si juegas a algo con antitrampas (Valorant, Fortnite y otros), no lo actives:** el juego podría no abrir o sancionar tu cuenta.
 
 Se quita desde "Acerca de" > "Quitar del micrófono", o desde el menú Inicio con "Quitar filtro del soundpad", aunque ya hayas borrado el programa. Windows queda como estaba.
 
-### Con VB-CABLE
-
-Sirve para los juegos con antitrampas y para los micrófonos que no admiten el filtro.
-
-1. Descarga [VB-CABLE](https://vb-audio.com/Cable/), ejecuta el instalador como administrador y reinicia el PC. Es donationware: todas las contribuciones son bienvenidas.
-2. Comprueba que tus altavoces y tu micrófono de siempre sigan siendo los predeterminados de Windows.
-3. Con el soundpad abierto, elige `CABLE Output` como micrófono en Discord o en el juego. Para WhatsApp, elígelo en Configuración > Sistema > Sonido > Mezclador de volumen.
+Algunos micrófonos no admiten filtros de Windows. En ese caso el soundpad lo avisa y no cambia nada.
 
 ## Actualizaciones
 

@@ -12,12 +12,12 @@ use std::{
 
 use soundpad_core::{
     hotkey::Hotkey,
-    library::{Library, MAX_MIC_VOLUME, MAX_SOUND_VOLUME},
+    library::{Library, MAX_SOUND_VOLUME},
     mixer::loudness,
 };
 
 use super::{
-    engine::{self, Engine, StartError},
+    engine::{Engine, StartError},
     filter,
     hotkeys::Hotkeys,
     mic_level::MicLevel,
@@ -35,15 +35,12 @@ pub enum Event {
     Remove(String),
     SoundVolume(String, f32),
     Volume(f32),
-    MicVolume(f32),
     MonitorVolume(f32),
     Monitor(bool),
     ProtectMic(bool),
     MicLevel(f32),
     /// Otro programa cambió el volumen del micrófono en Windows.
     MicLevelChanged,
-    RefreshMics,
-    Mic(String),
     StartCapture(Target),
     CancelCapture,
     ClearHotkey(Target),
@@ -51,8 +48,6 @@ pub enum Event {
     Captured(Hotkey),
     /// Posición del atajo global pulsado.
     Pressed(usize),
-    /// Se desconectó el micrófono o el cable.
-    DeviceLost,
     /// Cambió la salida por la que se oyen los sonidos.
     MonitorChanged,
     /// Poner los sonidos en el propio micrófono.
@@ -81,9 +76,6 @@ pub struct View {
     /// Se está poniendo o quitando el filtro.
     pub busy: bool,
     pub monitor_problem: String,
-    pub mic: String,
-    /// Los sonidos salen por el propio micrófono, sin elegir nada.
-    pub filter: bool,
     pub stop_hotkey: String,
     pub stop_hotkey_rejected: bool,
     pub capturing: Option<Target>,
@@ -103,7 +95,6 @@ pub trait Screen {
     /// Sonidos que se oyen ahora mismo.
     fn playing(&self, ids: Vec<String>);
     fn notice(&self, message: String);
-    fn mics(&self, names: Vec<String>);
     /// Cierra la ventana para volver a abrirla en la versión nueva.
     fn restart(&self);
 }
@@ -222,10 +213,6 @@ impl<S: Screen> App<S> {
                 self.library.settings.volume = (volume as u8).min(100);
                 self.apply_volumes();
             }
-            Event::MicVolume(volume) => {
-                self.library.settings.mic_volume = (volume as u16).min(MAX_MIC_VOLUME);
-                self.apply_volumes();
-            }
             Event::MonitorVolume(volume) => {
                 self.library.settings.monitor_volume = (volume as u8).min(100);
                 self.apply_volumes();
@@ -246,15 +233,6 @@ impl<S: Screen> App<S> {
                 self.hold_mic_level();
             }
             Event::MicLevelChanged => self.hold_mic_level(),
-            Event::RefreshMics => self.screen.mics(engine::mic_names()),
-            Event::Mic(name) => {
-                self.library.settings.mic = Some(name);
-                self.engine = None;
-                self.set_playing(HashMap::new());
-                self.connect();
-                self.show();
-                self.library.save()?;
-            }
             Event::StartCapture(target) => {
                 self.capturing = Some(target);
                 // Si no, los atajos actuales no llegarían a la ventana.
@@ -283,13 +261,6 @@ impl<S: Screen> App<S> {
                 self.end_capture();
                 if self.registered.contains(&(target, true)) {
                     return Err("ese atajo ya lo usa otro programa. Prueba con otro".into());
-                }
-            }
-            Event::DeviceLost => {
-                if self.engine.take().is_some() {
-                    self.set_playing(HashMap::new());
-                    self.connect();
-                    self.show();
                 }
             }
             Event::MonitorChanged => self.refresh_monitor(),
@@ -344,18 +315,9 @@ impl<S: Screen> App<S> {
         }
         match Engine::start(&self.library.settings, self.events.clone()) {
             Ok(engine) => {
-                // Lo recuerda por si luego CABLE Output pasa a ser el predeterminado.
-                if self.library.settings.mic.is_none() {
-                    self.library.settings.mic = engine.mic_name.clone();
-                    self.unsaved |= engine.mic_name.is_some();
-                }
                 self.engine = Some(engine);
                 self.problem = None;
-                self.filter_state = if self.uses_filter() {
-                    filter::state()
-                } else {
-                    filter::State::Ready
-                };
+                self.filter_state = filter::state();
             }
             Err(error) => self.problem = Some(error),
         }
@@ -364,16 +326,11 @@ impl<S: Screen> App<S> {
     /// Falta conectar con el volumen del micrófono, por ejemplo tras reiniciarse
     /// el audio de Windows.
     fn mic_level_pending(&self) -> bool {
-        self.library.settings.protect_mic && self.uses_filter() && self.mic_level.is_none()
-    }
-
-    /// Con VB-CABLE los programas no usan el micrófono real.
-    fn uses_filter(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.mic_name.is_none())
+        self.library.settings.protect_mic && self.engine.is_some() && self.mic_level.is_none()
     }
 
     fn hold_mic_level(&mut self) {
-        if !self.library.settings.protect_mic || !self.uses_filter() {
+        if !self.library.settings.protect_mic || self.engine.is_none() {
             self.mic_level = None;
             return;
         }
@@ -456,7 +413,6 @@ impl<S: Screen> App<S> {
         let settings = &self.library.settings;
         if let Some(engine) = &self.engine {
             engine.set_volume(settings.volume);
-            engine.set_mic_volume(settings.mic_volume);
             engine.set_monitor_volume(settings.monitor_volume);
         }
         self.unsaved = true;
@@ -552,8 +508,6 @@ impl<S: Screen> App<S> {
                 .and_then(|e| e.monitor_error.as_deref())
                 .map(sentence)
                 .unwrap_or_default(),
-            mic: engine.and_then(|e| e.mic_name.clone()).unwrap_or_default(),
-            filter: self.uses_filter(),
             stop_hotkey: text(settings.stop_hotkey),
             stop_hotkey_rejected: rejected(Target::Stop),
             capturing: self.capturing.clone(),

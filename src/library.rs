@@ -17,7 +17,6 @@ use crate::{
 /// Audio decodificado que se conserva para no volver a leerlo.
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOUND_VOLUME: u8 = 200;
-pub const MAX_MIC_VOLUME: u16 = 300;
 
 pub struct Library {
     dir: PathBuf,

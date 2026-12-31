@@ -11,15 +11,12 @@ const FILE: &str = "config.json";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Nombre del micrófono elegido; sin valor se usa el predeterminado.
-    pub mic: Option<String>,
     /// Mantener el micrófono de Windows en `mic_level`, aunque otro programa lo
-    /// cambie. Solo con el filtro.
+    /// cambie.
     pub protect_mic: bool,
     pub mic_level: u8,
     /// Volúmenes en porcentaje.
     pub volume: u8,
-    pub mic_volume: u16,
     pub monitor: bool,
     pub monitor_volume: u8,
     pub stop_hotkey: Option<Hotkey>,
@@ -38,11 +35,9 @@ pub struct Entry {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mic: None,
             protect_mic: false,
             mic_level: 80,
             volume: 80,
-            mic_volume: 100,
             monitor: true,
             monitor_volume: 50,
             stop_hotkey: Some(Hotkey::default_stop()),
@@ -91,7 +86,6 @@ mod tests {
             (Settings::default(), false)
         );
         let settings = Settings {
-            mic: Some("Micrófono (Realtek)".into()),
             volume: 35,
             sounds: vec![Entry {
                 name: "Risa".into(),

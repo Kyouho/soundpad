@@ -30,11 +30,7 @@ export global Backend {
     /// Versión bajada que espera un reinicio.
     in property <string> new-version;
 
-    in property <[string]> mics;
-    in property <string> mic;
-    in property <bool> filter;
     in-out property <float> volume;
-    in-out property <float> mic-volume;
     in-out property <float> monitor-volume;
     in-out property <bool> monitor;
     in-out property <bool> protect-mic;
@@ -53,17 +49,13 @@ export global Backend {
     callback search(string);
     callback set-sound-volume(string, float);
     callback set-volume(float);
-    callback set-mic-volume(float);
     callback set-monitor-volume(float);
     callback set-monitor(bool);
     callback set-protect-mic(bool);
     callback set-mic-level(float);
-    callback refresh-mics();
-    callback set-mic(string);
     callback start-capture(string);
     callback cancel-capture();
     callback clear-hotkey(string);
-    callback get-cable();
     callback install-filter();
     callback remove-filter();
 
@@ -102,107 +94,8 @@ component VolumeControl inherits VerticalLayout {
     }
 }
 
-component MicPicker inherits Rectangle {
-    height: 36px;
-    border-radius: Theme.radius-control;
-    background: touch.has-hover ? Theme.hairline : Theme.canvas;
-    border-width: scope.has-focus ? 1px : 0px;
-    border-color: Theme.mid-gray;
-
-    accessible-role: button;
-    accessible-label: "Elegir micrófono: " + Backend.mic;
-    accessible-action-default => { root.open(); }
-
-    function open() {
-        Backend.refresh-mics();
-        popup.show();
-    }
-
-    scope := FocusScope {
-        focus-on-click: false;
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                root.open();
-                return accept;
-            }
-            reject
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.open(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 8px;
-        Label {
-            text: Backend.mic == "" ? "Sin micrófono" : Backend.mic;
-            horizontal-stretch: 1;
-            min-width: 0;
-        }
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                commands: Icons.chevron;
-                ink: Theme.mid-gray;
-            }
-        }
-    }
-
-    popup := PopupWindow {
-        x: 0;
-        y: root.height + 4px;
-        width: 320px;
-        Card {
-            border-radius: Theme.radius-control;
-            VerticalLayout {
-                padding: 6px;
-                for name in Backend.mics: Rectangle {
-                    height: 36px;
-                    border-radius: 12px;
-                    background: option.has-hover ? Theme.canvas : transparent;
-                    accessible-role: button;
-                    accessible-label: name;
-                    accessible-action-default => {
-                        Backend.set-mic(name);
-                        popup.close();
-                    }
-                    option := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            Backend.set-mic(name);
-                            popup.close();
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        Label {
-                            text: name;
-                            horizontal-stretch: 1;
-                            min-width: 0;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Icon {
-                                commands: Icons.check;
-                                visible: name == Backend.mic;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 component Sidebar inherits Rectangle {
     callback about;
-    callback activate;
     width: 248px;
     background: Theme.surface-alt;
 
@@ -242,32 +135,10 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        // Con el filtro, la voz va directa de Windows a los programas.
-        if !Backend.filter && !Backend.needs-filter: VerticalLayout {
-            spacing: 8px;
-            Caption { text: "MICRÓFONO"; }
-            MicPicker { }
-            // Con VB-CABLE ya funciona; el filtro evita tener que elegirlo.
-            if Backend.connected: Button {
-                text: "Usar sin VB-CABLE";
-                kind: ButtonKind.outline;
-                clicked => { root.activate(); }
-            }
-        }
-
         VerticalLayout {
             spacing: 16px;
             alignment: start;
-            Caption { text: Backend.filter || Backend.needs-filter ? "VOLUMEN DE LOS SONIDOS" : "VOLUMEN"; }
-            if !Backend.filter && !Backend.needs-filter: VolumeControl {
-                label: "Tu voz";
-                value: Backend.mic-volume;
-                maximum: 300;
-                changed(value) => {
-                    Backend.mic-volume = value;
-                    Backend.set-mic-volume(value);
-                }
-            }
+            Caption { text: "VOLUMEN DE LOS SONIDOS"; }
             VolumeControl {
                 label: "Lo que oyen los demás";
                 value: Backend.volume;
@@ -310,7 +181,7 @@ component Sidebar inherits Rectangle {
             }
         }
 
-        if Backend.filter: VerticalLayout {
+        if Backend.connected: VerticalLayout {
             spacing: 16px;
             alignment: start;
             Caption { text: "TU MICRÓFONO"; }
@@ -526,7 +397,7 @@ component About inherits Rectangle {
                 color: Theme.ink;
             }
             Text {
-                text: "Añade sonidos a tu micrófono para Discord, WhatsApp y juegos.\n\nTambién funciona con VB-CABLE (www.vb-cable.com), que es donationware: todas las contribuciones son bienvenidas.\n\nTipografía Geist, con licencia SIL OFL 1.1.";
+                text: "Añade sonidos a tu micrófono para Discord, WhatsApp y juegos.\n\nTipografía Geist, con licencia SIL OFL 1.1.";
                 font-size: 14px;
                 color: Theme.mid-gray;
                 wrap: word-wrap;
@@ -536,7 +407,7 @@ component About inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
-                if Backend.filter: Button {
+                if Backend.connected: Button {
                     text: "Quitar del micrófono";
                     kind: ButtonKind.destructive;
                     clicked => {
@@ -579,7 +450,7 @@ component Activate inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
-                text: "Antes de seguir, ten en cuenta que esto apaga una protección de Windows que solo admite filtros de audio firmados. Los juegos con antitrampas, como Valorant o Fortnite, podrían no abrir o sancionar tu cuenta. Si juegas a alguno, usa VB-CABLE.";
+                text: "Antes de seguir, ten en cuenta que esto apaga una protección de Windows que solo admite filtros de audio firmados. Los juegos con antitrampas, como Valorant o Fortnite, podrían no abrir o sancionar tu cuenta. Si juegas a alguno, no lo actives.";
                 font-size: 14px;
                 color: Theme.ink;
                 wrap: word-wrap;
@@ -592,11 +463,6 @@ component Activate inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
-                Button {
-                    text: "Descargar VB-CABLE";
-                    kind: ButtonKind.outline;
-                    clicked => { Backend.get-cable(); }
-                }
                 Rectangle { horizontal-stretch: 1; }
                 Button {
                     text: "Cancelar";
@@ -632,7 +498,6 @@ export component MainWindow inherits Window {
     HorizontalLayout {
         Sidebar {
             about => { root.about-open = true; }
-            activate => { root.activate-open = true; }
         }
 
         VerticalLayout {

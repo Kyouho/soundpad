@@ -12,12 +12,9 @@ use windows_sys::Win32::{
         SystemInformation::GetLocalTime,
         Threading::{CreateMutexW, WaitForSingleObject},
     },
-    UI::{
-        Shell::ShellExecuteW,
-        WindowsAndMessaging::{
-            FindWindowW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SW_SHOWNORMAL,
-            SetForegroundWindow, ShowWindow,
-        },
+    UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SetForegroundWindow,
+        ShowWindow,
     },
 };
 
@@ -102,22 +99,6 @@ pub fn show_error(message: &str) {
             message.as_ptr(),
             title.as_ptr(),
             MB_OK | MB_ICONERROR,
-        );
-    }
-}
-
-/// Abre una dirección en el navegador.
-pub fn open_url(url: &str) {
-    let (verb, url) = (wide("open"), wide(url));
-    // SAFETY: ambos textos terminan en cero y viven durante la llamada.
-    unsafe {
-        ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            url.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
         );
     }
 }

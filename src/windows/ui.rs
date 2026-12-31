@@ -31,7 +31,6 @@ use super::{
 
 slint::include_modules!();
 
-const CABLE_URL: &str = "https://vb-audio.com/Cable/";
 /// Identifica en la ventana el atajo de detener todo. No puede ser un archivo.
 const STOP_ID: &str = "*";
 /// Al arrastrar varios archivos llega un aviso por cada uno: se juntan.
@@ -91,7 +90,6 @@ fn show(data: PathBuf, updates: &AutoUpdate) -> Result<(), String> {
     let backend = window.global::<Backend>();
     let settings = &library.settings;
     backend.set_volume(settings.volume.into());
-    backend.set_mic_volume(settings.mic_volume.into());
     backend.set_monitor_volume(settings.monitor_volume.into());
     backend.set_monitor(settings.monitor);
     backend.set_protect_mic(settings.protect_mic);
@@ -153,8 +151,6 @@ impl Screen for WindowScreen {
             backend.set_needs_filter(view.needs_filter);
             backend.set_busy(view.busy);
             backend.set_monitor_problem(view.monitor_problem.into());
-            backend.set_mic(view.mic.into());
-            backend.set_filter(view.filter);
             backend.set_stop_hotkey(view.stop_hotkey.into());
             backend.set_stop_hotkey_rejected(view.stop_hotkey_rejected);
             backend.set_capturing(match view.capturing {
@@ -188,15 +184,6 @@ impl Screen for WindowScreen {
     fn notice(&self, message: String) {
         let _ = self.0.upgrade_in_event_loop(move |window| {
             window.global::<Backend>().set_notice(message.into());
-        });
-    }
-
-    fn mics(&self, names: Vec<String>) {
-        let _ = self.0.upgrade_in_event_loop(move |window| {
-            let names: Vec<SharedString> = names.into_iter().map(Into::into).collect();
-            window
-                .global::<Backend>()
-                .set_mics(ModelRc::new(VecModel::from(names)));
         });
     }
 
@@ -243,13 +230,10 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_stop, () => Event::Stop);
     forward!(on_remove, (id) => Event::Remove(id.into()));
     forward!(on_set_volume, (volume) => Event::Volume(volume));
-    forward!(on_set_mic_volume, (volume) => Event::MicVolume(volume));
     forward!(on_set_monitor_volume, (volume) => Event::MonitorVolume(volume));
     forward!(on_set_monitor, (on) => Event::Monitor(on));
     forward!(on_set_protect_mic, (on) => Event::ProtectMic(on));
     forward!(on_set_mic_level, (level) => Event::MicLevel(level));
-    forward!(on_refresh_mics, () => Event::RefreshMics);
-    forward!(on_set_mic, (name) => Event::Mic(name.into()));
     forward!(on_start_capture, (id) => Event::StartCapture(target(id)));
     forward!(on_cancel_capture, () => Event::CancelCapture);
     forward!(on_clear_hotkey, (id) => Event::ClearHotkey(target(id)));
@@ -270,8 +254,6 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
             filter(&window.global::<Backend>());
         }
     });
-
-    backend.on_get_cable(|| system::open_url(CABLE_URL));
 
     let sender = events.clone();
     let weak = window.as_weak();

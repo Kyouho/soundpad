@@ -66,12 +66,8 @@ fn main() {
         backend
             .set_problem("Actívalo en tu micrófono para que los demás oigan tus sonidos.".into());
         backend.set_needs_filter(true);
-    } else {
-        backend.set_mic("Micrófono (2- Realtek(R) Audio)".into());
     }
-    backend.set_filter(matches!(state, "filtro" | "acerca" | "activar"));
     backend.set_volume(80.0);
-    backend.set_mic_volume(150.0);
     backend.set_monitor_volume(50.0);
     backend.set_monitor(true);
     backend.set_protect_mic(true);
