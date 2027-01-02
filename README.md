@@ -22,9 +22,15 @@ La primera vez crea un acceso directo en el escritorio y otro en el menú Inicio
 
 Los atajos solo funcionan con el programa abierto. En "Ajustes" hay dos opciones, apagadas al principio: **Iniciar con Windows**, que lo abre sin ventana, y **Seguir abierta al cerrar la ventana**, que lo deja junto al reloj. Desde ese icono se abre, se detienen los sonidos o se cierra del todo.
 
-### Recortar un sonido
+### Ordenar, renombrar y recortar
 
-El botón de las tijeras abre un editor pequeño: arrastra los extremos sobre la onda para elegir desde dónde y hasta dónde suena, y afina con − y +. "Escuchar" suena solo en tus auriculares, no por el micrófono. El archivo no cambia, así que "Usar completo" lo deja como estaba.
+Arrastra los puntos a la izquierda de un sonido para cambiarlo de sitio. Su atajo va con él.
+
+El botón del lápiz abre un editor pequeño para cambiar el nombre y elegir la parte que suena: arrastra los extremos sobre la onda para elegir desde dónde y hasta dónde suena, y afina con − y +. "Escuchar" suena solo en tus auriculares, no por el micrófono. El archivo no cambia, así que "Usar completo" lo deja como estaba.
+
+### Volumen parejo
+
+Cada sonido nuevo se ajusta solo para oírse tan fuerte como los demás, con su barra en 100 %. La barra es para que uno destaque o moleste menos. Los que añadiste antes de la versión 0.9.0 suenan como siempre; para igualar uno, bórralo y vuelve a añadirlo.
 
 ### Sonidos desde un link
 

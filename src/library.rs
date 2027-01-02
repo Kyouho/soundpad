@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     hotkey::Hotkey,
-    mixer::loudness,
+    level::gain_for,
     say,
     settings::{Entry, Settings},
     sound::{self, Clip, Sound},
@@ -103,6 +103,7 @@ impl Library {
             name,
             file: file.clone(),
             hotkey,
+            level: Some(gain_for(&sound)),
             ..Entry::default()
         });
         if let Err(error) = self.save() {
@@ -144,7 +145,7 @@ impl Library {
     /// Audio del sonido, ya recortado, y su volumen propio.
     pub fn sound(&mut self, index: usize) -> Result<(Sound, f32), String> {
         let entry = self.entry(index)?;
-        let gain = loudness(entry.volume.into());
+        let gain = entry.gain();
         let file = entry.file.clone();
         if let Some(position) = self.cache.iter().position(|(f, _)| *f == file) {
             let hit = self.cache.remove(position);
@@ -167,19 +168,50 @@ impl Library {
         sound::decode(&self.sounds_dir().join(&self.entry(index)?.file))
     }
 
-    /// Elige el trozo que suena. El archivo no cambia, así que se puede deshacer.
-    pub fn set_cut(&mut self, index: usize, start: u32, end: Option<u32>) -> Result<(), String> {
-        self.entry(index)?;
+    /// Cambia el nombre y el trozo que suena de `whole`, el audio completo. El
+    /// archivo no cambia, así que se puede deshacer. Un nombre vacío no vale.
+    pub fn edit(
+        &mut self,
+        index: usize,
+        name: &str,
+        whole: &Clip,
+        start: u32,
+        end: Option<u32>,
+    ) -> Result<(), String> {
+        let before = self.entry(index)?.clone();
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(say!("escribe un nombre", "type a name"));
+        }
         let entry = &mut self.settings.sounds[index];
-        let before = (entry.start, entry.end);
-        (entry.start, entry.end) = (start, end);
+        entry.name = name.into();
+        if (entry.start, entry.end) != (start, end) {
+            (entry.start, entry.end) = (start, end);
+            // Los de antes de la 0.9.0 siguen sin ajustar.
+            if entry.level.is_some() {
+                entry.level = Some(gain_for(&whole.cut(start, end)));
+            }
+        }
         if let Err(error) = self.save() {
-            let entry = &mut self.settings.sounds[index];
-            (entry.start, entry.end) = before;
+            self.settings.sounds[index] = before;
             return Err(error);
         }
         let file = &self.settings.sounds[index].file;
         self.cache.retain(|(f, _)| f != file);
+        Ok(())
+    }
+
+    /// Lleva un sonido a otra posición de la lista.
+    pub fn move_to(&mut self, index: usize, to: usize) -> Result<(), String> {
+        self.entry(index)?;
+        let to = to.min(self.settings.sounds.len() - 1);
+        let entry = self.settings.sounds.remove(index);
+        self.settings.sounds.insert(to, entry);
+        if let Err(error) = self.save() {
+            let entry = self.settings.sounds.remove(to);
+            self.settings.sounds.insert(index, entry);
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -301,14 +333,51 @@ mod tests {
     fn plays_the_chosen_part() {
         let (dir, mut library, source) = library();
         library.add(&source).unwrap();
-        library.set_cut(0, 20, Some(70)).unwrap();
+        let whole = library.whole(0).unwrap();
+        library.edit(0, " Otro ", &whole, 20, Some(70)).unwrap();
+        assert_eq!(library.entry(0).unwrap().name, "Otro");
+        assert!(library.edit(0, " ", &whole, 0, None).is_err());
         assert_eq!(library.sound(0).unwrap().0.samples.len(), 2_205);
 
         let (mut library, _) = Library::open(dir.path().join("datos")).unwrap();
         assert_eq!(library.sound(0).unwrap().0.samples.len(), 2_205);
         assert_eq!(library.whole(0).unwrap().samples.len(), 4_410);
-        library.set_cut(0, 0, None).unwrap();
+        library.edit(0, "Otro", &whole, 0, None).unwrap();
         assert_eq!(library.sound(0).unwrap().0.samples.len(), 4_410);
+    }
+
+    #[test]
+    fn levels_only_new_sounds() {
+        let (_dir, mut library, source) = library();
+        library.add(&source).unwrap();
+        let level = library.entry(0).unwrap().level.unwrap();
+        assert!(level != 1.0);
+        assert_eq!(library.entry(0).unwrap().volume, 100);
+        assert_eq!(library.sound(0).unwrap().1, level);
+
+        library.settings.sounds[0].level = None;
+        let whole = library.whole(0).unwrap();
+        library.edit(0, "x", &whole, 20, None).unwrap();
+        assert_eq!(library.entry(0).unwrap().level, None);
+        assert_eq!(library.sound(0).unwrap().1, 1.0);
+    }
+
+    #[test]
+    fn moves_keeping_hotkeys() {
+        let (dir, mut library, source) = library();
+        for _ in 0..3 {
+            library.add(&source).unwrap();
+        }
+        let before = library.settings.sounds.clone();
+        library.move_to(0, 2).unwrap();
+        let (mut library, _) = Library::open(dir.path().join("datos")).unwrap();
+        let order = [&before[1], &before[2], &before[0]].map(Clone::clone);
+        assert_eq!(library.settings.sounds, order);
+        library.move_to(2, 0).unwrap();
+        assert_eq!(library.settings.sounds, before);
+        library.move_to(0, 99).unwrap();
+        assert_eq!(library.settings.sounds, order);
+        assert!(library.move_to(9, 0).is_err());
     }
 
     #[test]

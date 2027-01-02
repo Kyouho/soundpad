@@ -65,7 +65,7 @@ export global Backend {
     callback load-edit(string);
     callback preview(int, int);
     callback stop-preview();
-    callback save-edit(int, int);
+    callback save-edit(string, int, int);
     callback close-edit();
     in-out property <bool> autostart;
     in-out property <bool> keep-open;
@@ -81,6 +81,12 @@ export global Backend {
     callback stop();
     callback add();
     callback remove(string);
+    /// Lleva un sonido a otra posición de la lista.
+    callback move-sound(string, int);
+
+    /// Fila que se arrastra, y el sitio donde caería; -1 si ninguna.
+    in-out property <int> drag-from: -1;
+    in-out property <int> drag-to;
     callback search(string);
     callback set-sound-volume(string, float);
     callback set-volume(float);
@@ -293,15 +299,66 @@ component Sidebar inherits Rectangle {
 component SoundItem inherits Rectangle {
     in property <SoundRow> sound;
     in property <bool> last;
+    in property <bool> movable;
+    in property <bool> moving;
     callback volume-changed(float);
+    callback grabbed;
+    /// Altura del ratón dentro de la fila.
+    callback dragged(length);
+    callback dropped;
+    callback nudged(int);
     property <bool> confirming;
 
     height: 60px;
+    background: root.moving ? Theme.canvas : transparent;
 
     if !root.confirming: HorizontalLayout {
-        padding-left: 12px;
+        padding-left: 4px;
         padding-right: 12px;
         spacing: 12px;
+        HorizontalLayout {
+        grip := Rectangle {
+            width: 20px;
+            accessible-role: button;
+            accessible-label: Lang.t("Mover ", "Move ") + root.sound.name;
+            accessible-enabled: root.movable;
+            accessible-action-increment => { root.nudged(1); }
+            accessible-action-decrement => { root.nudged(-1); }
+            grip-focus := FocusScope {
+                enabled: root.movable;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        root.nudged(-1);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.nudged(1);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            grip-touch := TouchArea {
+                enabled: root.movable;
+                mouse-cursor: ns-resize;
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                        root.grabbed();
+                    }
+                    if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                        root.dropped();
+                    }
+                }
+                moved => { root.dragged(self.mouse-y); }
+            }
+            if root.movable: Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                commands: Icons.grip;
+                ink: root.moving || grip-touch.has-hover || grip-focus.has-focus ? Theme.ink : Theme.mid-gray.with-alpha(0.6);
+            }
+        }
         VerticalLayout {
             alignment: center;
             IconButton {
@@ -314,6 +371,7 @@ component SoundItem inherits Rectangle {
                 hover-fill: Theme.mid-gray;
                 clicked => { Backend.play(root.sound.id); }
             }
+        }
         }
         Label {
             text: root.sound.name;
@@ -377,8 +435,8 @@ component SoundItem inherits Rectangle {
             alignment: center;
             HorizontalLayout {
                 IconButton {
-                    label: Lang.t("Recortar ", "Trim ") + root.sound.name;
-                    icon: Icons.scissors;
+                    label: Lang.t("Editar ", "Edit ") + root.sound.name;
+                    icon: Icons.edit;
                     clicked => { Backend.open-edit(root.sound.id, root.sound.name); }
                 }
                 IconButton {
@@ -720,7 +778,7 @@ component CutPoint inherits HorizontalLayout {
     }
 }
 
-/// Elige desde dónde y hasta dónde suena un sonido.
+/// Cambia el nombre de un sonido y desde dónde y hasta dónde suena.
 component Editor inherits Rectangle {
     callback close;
     background: Theme.scrim;
@@ -748,6 +806,12 @@ component Editor inherits Rectangle {
             root.started = animation-tick();
             Backend.edit-playing = true;
             Backend.preview(Backend.edit-start, Backend.edit-end);
+        }
+    }
+    function save() {
+        if (root.ready && Backend.edit-name != "") {
+            root.stop();
+            Backend.save-edit(Backend.edit-name, Backend.edit-start, Backend.edit-end);
         }
     }
     function set-start(ms: int) {
@@ -794,11 +858,17 @@ component Editor inherits Rectangle {
             padding: 20px;
             spacing: 16px;
             Text {
-                text: Lang.t("Recortar \"", "Trim \"") + Backend.edit-name + "\"";
+                text: Lang.t("Editar sonido", "Edit sound");
                 font-size: 18px;
                 font-weight: 600;
                 color: Theme.ink;
-                overflow: elide;
+            }
+            SearchField {
+                placeholder: Lang.t("Nombre", "Name");
+                icon: Icons.edit;
+                text <=> Backend.edit-name;
+                edited => { Backend.edit-error = ""; }
+                accepted => { root.save(); }
             }
             Text {
                 text: Lang.t("Arrastra los extremos para elegir la parte que suena. El archivo original no cambia.", "Drag the ends to choose the part that plays. The original file doesn't change.");
@@ -925,11 +995,8 @@ component Editor inherits Rectangle {
                 Button {
                     text: Lang.t("Guardar", "Save");
                     kind: ButtonKind.filled;
-                    enabled: root.ready;
-                    clicked => {
-                        root.stop();
-                        Backend.save-edit(Backend.edit-start, Backend.edit-end);
-                    }
+                    enabled: root.ready && Backend.edit-name != "";
+                    clicked => { root.save(); }
                 }
             }
         }
@@ -1059,16 +1126,70 @@ export component MainWindow inherits Window {
                     body: Lang.t("Ningún sonido se llama así.", "No sound has that name.");
                 }
                 flick := Flickable {
+                    /// Altura del ratón en lo que se ve, mientras se arrastra una fila.
+                    property <length> pointer;
+                    function follow() {
+                        // Fuera de la lista cuenta como el borde, para no perder de vista la fila.
+                        Backend.drag-to = clamp(floor((clamp(self.pointer, 32px, self.height - 32px) - self.content-y) / 60px), 0, Backend.sounds.length - 1);
+                    }
+                    Timer {
+                        interval: 16ms;
+                        running: Backend.drag-from >= 0 && flick.content-height > flick.height
+                            && (flick.pointer < 24px || flick.pointer > flick.height - 24px);
+                        triggered => {
+                            // En los bordes, la lista avanza sola.
+                            flick.content-y = clamp(flick.content-y + (flick.pointer < 24px ? 6px : -6px), flick.height - flick.content-height, 0px);
+                            flick.follow();
+                        }
+                    }
                     x: 1px;
                     y: 8px;
                     width: parent.width - 2px;
                     height: parent.height - 16px;
                     content-height: max(self.height, Backend.sounds.length * 60px);
-                    VerticalLayout {
-                        alignment: start;
+                    interactive: Backend.drag-from < 0;
+                    // Con el ratón se arrastran las filas; la lista se mueve con la rueda.
+                    mouse-drag-pan-enabled: false;
+                    Rectangle {
+                        height: flick.content-height;
                         for sound[i] in Backend.sounds: SoundItem {
+                            // Las demás se corren para dejarle sitio a la que se arrastra.
+                            property <int> place: Backend.drag-from < 0 ? i
+                                : i == Backend.drag-from ? Backend.drag-to
+                                : i > Backend.drag-from && i <= Backend.drag-to ? i - 1
+                                : i < Backend.drag-from && i >= Backend.drag-to ? i + 1 : i;
+                            x: 0;
+                            y: self.place * 60px;
+                            width: parent.width;
                             sound: sound;
-                            last: i == Backend.sounds.length - 1;
+                            // Buscando, las posiciones no son las de la lista.
+                            movable: Backend.query == "" && Backend.sounds.length > 1;
+                            moving: i == Backend.drag-from;
+                            grabbed => {
+                                Backend.drag-to = i;
+                                Backend.drag-from = i;
+                                flick.pointer = self.y + 30px + flick.content-y;
+                            }
+                            dragged(y) => {
+                                if (self.moving) {
+                                    flick.pointer = self.y + y + flick.content-y;
+                                    flick.follow();
+                                }
+                            }
+                            dropped => {
+                                if (self.moving) {
+                                    if (Backend.drag-to != i) {
+                                        Backend.move-sound(sound.id, Backend.drag-to);
+                                    }
+                                    Backend.drag-from = -1;
+                                }
+                            }
+                            nudged(by) => {
+                                if (i + by >= 0 && i + by < Backend.sounds.length) {
+                                    Backend.move-sound(sound.id, i + by);
+                                }
+                            }
+                            last: self.place == Backend.sounds.length - 1;
                             volume-changed(value) => {
                                 sound.volume = value;
                                 Backend.set-sound-volume(sound.id, value);

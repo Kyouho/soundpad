@@ -2,6 +2,7 @@
 
 pub mod hotkey;
 pub mod lang;
+pub mod level;
 pub mod library;
 pub mod links;
 #[cfg(windows)]

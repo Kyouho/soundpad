@@ -17,9 +17,9 @@ use std::{
 use soundpad_core::{
     hotkey::Hotkey,
     lang,
+    level::gain_for,
     library::{Library, MAX_SOUND_VOLUME},
     links::{Found, Links},
-    mixer::loudness,
     say,
     settings::WindowSize,
     sound::Sound,
@@ -55,8 +55,10 @@ pub enum Event {
     /// Oír en los auriculares el trozo entre esos milisegundos.
     Preview(u32, u32),
     StopPreview,
-    /// Guardar el trozo elegido y cerrar el editor.
-    SaveEdit(u32, u32),
+    /// Guardar el nombre y el trozo elegido, y cerrar el editor.
+    SaveEdit(String, u32, u32),
+    /// Llevar un sonido a otra posición de la lista.
+    Move(String, usize),
     CloseEdit,
     SoundVolume(String, f32),
     Volume(f32),
@@ -297,14 +299,23 @@ impl<S: Screen> App<S> {
                     preview.stop();
                 }
             }
-            Event::SaveEdit(start, end) => match self.save_edit(start, end) {
+            Event::SaveEdit(name, start, end) => match self.save_edit(&name, start, end) {
                 Ok(()) => {
                     self.editing = None;
+                    self.show();
                     self.screen.edit(Edit::Saved);
                 }
                 Err(error) => self.screen.edit(Edit::Failed(sentence(&error))),
             },
             Event::CloseEdit => self.editing = None,
+            // La ventana ya lo muestra movido; si no se pudo, vuelve a su sitio.
+            Event::Move(id, to) => {
+                let result = self.index(&id).and_then(|i| self.library.move_to(i, to));
+                if result.is_err() {
+                    self.show();
+                }
+                result?;
+            }
             // Los volúmenes ya se ven en la ventana: no hace falta reenviarlos.
             Event::SoundVolume(id, volume) => {
                 let index = self.index(&id)?;
@@ -313,7 +324,8 @@ impl<S: Screen> App<S> {
                 if self.playing.contains_key(&id)
                     && let Some(engine) = &mut self.engine
                 {
-                    engine.set_gain(sound_key(&id), loudness(volume.into()));
+                    let gain = self.library.settings.sounds[index].gain();
+                    engine.set_gain(sound_key(&id), gain);
                 }
                 self.unsaved = true;
             }
@@ -589,23 +601,30 @@ impl<S: Screen> App<S> {
         let Some(editing) = &mut self.editing else {
             return Ok(());
         };
-        let index = self.library.position(&editing.id);
-        let volume = index.map_or(100, |i| self.library.settings.sounds[i].volume);
+        let index = self.library.position(&editing.id).ok_or_else(|| {
+            say!(
+                "ese sonido ya no está en la lista",
+                "that sound is no longer in the list"
+            )
+        })?;
         // Se abre cada vez, por si cambiaron de auriculares.
         let mut preview = Preview::open(&self.library.settings, self.events.clone())?;
         let part = Arc::new(editing.whole.cut(start, Some(end)));
-        preview.play(part, loudness(volume.into()));
+        // Como sonará al guardarlo.
+        let mut entry = self.library.entry(index)?.clone();
+        entry.level = entry.level.map(|_| gain_for(&part));
+        preview.play(part, entry.gain());
         editing.preview = Some(preview);
         Ok(())
     }
 
-    fn save_edit(&mut self, start: u32, end: u32) -> Result<(), String> {
+    fn save_edit(&mut self, name: &str, start: u32, end: u32) -> Result<(), String> {
         let Some(editing) = &self.editing else {
             return Ok(());
         };
         let index = self.index(&editing.id)?;
         let end = (end < editing.whole.millis()).then_some(end);
-        self.library.set_cut(index, start, end)
+        self.library.edit(index, name, &editing.whole, start, end)
     }
 
     fn start_link(&mut self, url: String, name: String) {
