@@ -133,6 +133,11 @@ fn main() {
         for y in [120.0, 150.0, 200.0, 290.0] {
             window.dispatch_event(WindowEvent::PointerMoved { position: at(y) });
         }
+        if options.contains(&"fuera") {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: at(900.0),
+            });
+        }
         if options.contains(&"soltar") {
             window.dispatch_event(WindowEvent::PointerReleased {
                 position: at(290.0),

@@ -1129,7 +1129,8 @@ export component MainWindow inherits Window {
                     /// Altura del ratón en lo que se ve, mientras se arrastra una fila.
                     property <length> pointer;
                     function follow() {
-                        Backend.drag-to = clamp(floor((self.pointer - self.content-y) / 60px), 0, Backend.sounds.length - 1);
+                        // Fuera de la lista cuenta como el borde, para no perder de vista la fila.
+                        Backend.drag-to = clamp(floor((clamp(self.pointer, 32px, self.height - 32px) - self.content-y) / 60px), 0, Backend.sounds.length - 1);
                     }
                     Timer {
                         interval: 16ms;
