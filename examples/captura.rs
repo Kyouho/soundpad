@@ -105,6 +105,7 @@ fn main() {
         backend.set_edit_start(12_340);
         backend.set_edit_end(61_050);
     }
+    backend.on_move_sound(|id, to| println!("{id} -> {to}"));
     ui.set_about_open(state == "acerca");
     ui.set_activate_open(state == "activar");
 
@@ -118,6 +119,27 @@ fn main() {
     });
     window.set_size(PhysicalSize::new(width, height));
     ui.show().unwrap();
+    if state == "moviendo" {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let button = PointerEventButton::Left;
+        let at = |y: f32| slint::LogicalPosition::new(283.0, y);
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: at(110.0),
+        });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(110.0),
+            button,
+        });
+        for y in [120.0, 150.0, 200.0, 290.0] {
+            window.dispatch_event(WindowEvent::PointerMoved { position: at(y) });
+        }
+        if options.contains(&"soltar") {
+            window.dispatch_event(WindowEvent::PointerReleased {
+                position: at(290.0),
+                button,
+            });
+        }
+    }
     let image = ui.window().take_snapshot().unwrap();
     let file = File::create(&args[1]).unwrap();
     let mut encoder = png::Encoder::new(file, image.width(), image.height());

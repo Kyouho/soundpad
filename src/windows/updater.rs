@@ -22,6 +22,8 @@ use super::system;
 
 /// Abrir sin mostrar la ventana, solo con el icono junto al reloj.
 pub const HIDDEN_ARG: &str = "--oculto";
+/// Para el instalador: volver a abrir la app, con su ventana.
+pub const OPEN_ARG: &str = "--abrir";
 
 /// La app se cierra en un momento; de sobra para un PC lento.
 const CLOSING: Duration = Duration::from_secs(30);
@@ -131,24 +133,23 @@ impl AutoUpdate {
             });
             let _ = wait.recv_timeout(RESCUE);
         }
-        self.install(true)
+        self.install(Some(if starts_hidden() {
+            HIDDEN_ARG
+        } else {
+            OPEN_ARG
+        }))
     }
 
-    /// Lanza el programa nuevo para que reemplace a este al cerrarse.
-    pub fn install(&self, reopen: bool) -> bool {
+    /// Lanza el programa nuevo para que reemplace a este al cerrarse. `reopen` dice
+    /// cómo volver a abrirlo después.
+    pub fn install(&self, reopen: Option<&str>) -> bool {
         let Some(ready) = self.updater.ready() else {
             return false;
         };
         let started = std::env::current_exe().and_then(|target| {
             let mut command = Command::new(ready.program);
             command.arg(INSTALL_ARG).arg(target);
-            if reopen {
-                command.arg(if starts_hidden() {
-                    HIDDEN_ARG
-                } else {
-                    "--abrir"
-                });
-            }
+            command.args(reopen);
             command.spawn()
         });
         if let Err(error) = &started {

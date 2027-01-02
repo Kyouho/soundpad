@@ -4,7 +4,7 @@ use std::{fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::hotkey::Hotkey;
+use crate::{hotkey::Hotkey, mixer::loudness};
 
 const FILE: &str = "config.json";
 
@@ -73,6 +73,16 @@ pub struct Entry {
     /// Desde dónde y hasta dónde suena, en milisegundos. Sin final, hasta que acabe.
     pub start: u32,
     pub end: Option<u32>,
+    /// Ajuste para que suene tan fuerte como los demás. No lo tienen los que se
+    /// añadieron antes de la 0.9.0, que suenan como siempre.
+    pub level: Option<f32>,
+}
+
+impl Entry {
+    /// Lo que se le aplica al sonido: el volumen de su barra y el ajuste.
+    pub fn gain(&self) -> f32 {
+        loudness(self.volume.into()) * self.level.unwrap_or(1.0).clamp(0.0, 10.0)
+    }
 }
 
 /// Lo que falte en ajustes de otra versión, para no darlos por dañados.
@@ -85,6 +95,7 @@ impl Default for Entry {
             hotkey: None,
             start: 0,
             end: None,
+            level: None,
         }
     }
 }
@@ -161,6 +172,7 @@ mod tests {
                 hotkey: Hotkey::default_for(0),
                 start: 1_500,
                 end: Some(4_000),
+                level: Some(0.5),
             }],
             ..Settings::default()
         };
@@ -208,6 +220,7 @@ mod tests {
         assert!(!damaged);
         assert_eq!(settings.sounds[0].file, "Risa.mp3");
         assert_eq!(settings.sounds[0].volume, 100);
+        assert_eq!(settings.sounds[0].gain(), 1.0);
         assert_eq!(
             (settings.sounds[0].start, settings.sounds[0].end),
             (0, None)

@@ -75,7 +75,8 @@ pub fn run() -> Result<(), String> {
     }
     show(data, &updates)?;
     let reopen = RESTART.load(Ordering::Relaxed);
-    if !updates.install(reopen) && reopen {
+    // La pidió desde la ventana: vuelve con ella aunque la abriera Windows.
+    if !updates.install(reopen.then_some(updater::OPEN_ARG)) && reopen {
         updater::reopen_as_is();
     }
     Ok(())
@@ -413,6 +414,8 @@ fn filter(backend: &Backend) {
             .cloned()
             .collect()
     });
+    // Las filas cambian: lo que se estuviera arrastrando ya no es lo mismo.
+    backend.set_drag_from(-1);
     backend.set_sounds(ModelRc::new(VecModel::from(rows)));
 }
 
@@ -440,7 +443,7 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
     forward!(on_load_edit, (id) => Event::Edit(id.into()));
     forward!(on_preview, (start, end) => Event::Preview(start as u32, end as u32));
     forward!(on_stop_preview, () => Event::StopPreview);
-    forward!(on_save_edit, (start, end) => Event::SaveEdit(start as u32, end as u32));
+    forward!(on_save_edit, (name, start, end) => Event::SaveEdit(name.into(), start as u32, end as u32));
     forward!(on_close_edit, () => Event::CloseEdit);
     forward!(on_play, (id) => Event::Play(id.into()));
     forward!(on_install_filter, () => Event::InstallFilter);
@@ -474,6 +477,23 @@ fn connect_callbacks(window: &MainWindow, events: &Sender<Event>) {
             }
         });
         let _ = sender.send(Event::SoundVolume(id.into(), volume));
+    });
+
+    let sender = events.clone();
+    let weak = window.as_weak();
+    backend.on_move_sound(move |id, to| {
+        let Some(window) = weak.upgrade() else { return };
+        let to = ROWS.with_borrow_mut(|rows| {
+            let from = rows.iter().position(|row| row.id == id)?;
+            let to = (to.max(0) as usize).min(rows.len() - 1);
+            let row = rows.remove(from);
+            rows.insert(to, row);
+            Some(to)
+        });
+        filter(&window.global::<Backend>());
+        if let Some(to) = to {
+            let _ = sender.send(Event::Move(id.into(), to));
+        }
     });
 
     let weak = window.as_weak();
